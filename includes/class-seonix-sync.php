@@ -75,6 +75,13 @@ class Seonix_Sync {
 	}
 
 	/**
+	 * Posts per query while collecting content. A store with tens of thousands
+	 * of products used to be loaded in one query (posts_per_page -1), which ran
+	 * out of PHP memory or time; batches keep the peak at one page of posts.
+	 */
+	const COLLECT_BATCH = 200;
+
+	/**
 	 * Collect all published content from the site.
 	 *
 	 * @return array Array of content items grouped by type.
@@ -82,45 +89,55 @@ class Seonix_Sync {
 	public function collect_all_content() {
 		$items = array();
 
-		// Collect pages.
-		$pages = get_posts( array(
-			'post_type'      => 'page',
-			'post_status'    => 'publish',
-			'posts_per_page' => -1,
-			'orderby'        => 'title',
-			'order'          => 'ASC',
-		) );
-		foreach ( $pages as $page ) {
-			$items[] = self::format_item( $page, 'page' );
-		}
-
-		// Collect posts.
-		$posts = get_posts( array(
-			'post_type'      => 'post',
-			'post_status'    => 'publish',
-			'posts_per_page' => -1,
-			'orderby'        => 'date',
-			'order'          => 'DESC',
-		) );
-		foreach ( $posts as $post ) {
-			$items[] = self::format_item( $post, 'post' );
-		}
+		self::collect_type( $items, 'page', 'title', 'ASC' );
+		self::collect_type( $items, 'post', 'date', 'DESC' );
 
 		// Collect WooCommerce products if available.
 		if ( class_exists( 'WooCommerce' ) ) {
-			$products = get_posts( array(
-				'post_type'      => 'product',
-				'post_status'    => 'publish',
-				'posts_per_page' => -1,
-				'orderby'        => 'title',
-				'order'          => 'ASC',
-			) );
-			foreach ( $products as $product ) {
-				$items[] = self::format_item( $product, 'product' );
-			}
+			self::collect_type( $items, 'product', 'title', 'ASC' );
 		}
 
 		return $items;
+	}
+
+	/**
+	 * Append every published post of one type to $items, COLLECT_BATCH at a
+	 * time. Meta and term caches are not primed: the item reads only core
+	 * post fields and the permalink.
+	 *
+	 * @param array  $items     Collected items (appended in place).
+	 * @param string $post_type Post type and content_type value.
+	 * @param string $orderby   Sort field.
+	 * @param string $order     ASC or DESC.
+	 */
+	private static function collect_type( array &$items, $post_type, $orderby, $order ) {
+		for ( $paged = 1; ; $paged++ ) {
+			$batch = get_posts( array(
+				'post_type'              => $post_type,
+				'post_status'            => 'publish',
+				'posts_per_page'         => self::COLLECT_BATCH,
+				'paged'                  => $paged,
+				'orderby'                => $orderby,
+				'order'                  => $order,
+				'no_found_rows'          => true,
+				'update_post_meta_cache' => false,
+				'update_post_term_cache' => false,
+			) );
+			if ( empty( $batch ) ) {
+				return;
+			}
+			foreach ( $batch as $post ) {
+				$items[] = self::format_item( $post, $post_type );
+			}
+			if ( count( $batch ) < self::COLLECT_BATCH ) {
+				return;
+			}
+			// Drop the batch's post objects from the runtime object cache so a
+			// big catalogue does not keep every product in memory (WP 6.0+).
+			if ( function_exists( 'wp_cache_flush_runtime' ) ) {
+				wp_cache_flush_runtime();
+			}
+		}
 	}
 
 	/**

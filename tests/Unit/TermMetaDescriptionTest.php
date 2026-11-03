@@ -121,6 +121,35 @@ final class TermMetaDescriptionTest extends TestCase {
 		);
 	}
 
+	/**
+	 * WooCommerce product categories (/product-category/<slug>/) resolve to the
+	 * product_cat taxonomy, so a store's category pages get the same one-click
+	 * meta description fix as blog categories.
+	 */
+	public function test_woocommerce_product_category_url_resolves_to_product_cat(): void {
+		Functions\when( 'is_plugin_active' )
+			->alias( fn ( $p ) => $p === 'wordpress-seo/wp-seo.php' );
+		Functions\when( 'get_term_by' )->alias( function ( $field, $slug, $tax ) {
+			if ( 'slug' === $field && 'mugs' === $slug && 'product_cat' === $tax ) {
+				return (object) array( 'term_id' => 31, 'taxonomy' => 'product_cat' );
+			}
+			return false;
+		} );
+
+		$r = $this->method->apply( array(
+			'term_url'        => 'https://shop.example.com/product-category/mugs/',
+			'suggested_value' => 'Ceramic mugs, handmade in small batches.',
+		) );
+
+		$this->assertIsArray( $r );
+		$this->assertSame( 31, $r['target']['id'] );
+		$this->assertSame( 'product_cat', $r['target']['taxonomy'] );
+		$this->assertSame(
+			'Ceramic mugs, handmade in small batches.',
+			\WPSEO_Taxonomy_Meta::get_term_meta( 31, 'product_cat', 'desc' )
+		);
+	}
+
 	public function test_no_op_when_existing_value_matches_suggestion(): void {
 		Functions\when( 'is_plugin_active' )
 			->alias( fn ( $p ) => $p === 'wordpress-seo/wp-seo.php' );

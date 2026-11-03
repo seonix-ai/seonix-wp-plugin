@@ -196,7 +196,7 @@ class Seonix_Fix_Term_Meta_Description implements Seonix_Fix_Method {
 			'tag'        => 'post_tag',
 			'kategorie'  => 'category',  // common German rewrite
 			'schlagwort' => 'post_tag',
-		);
+		) + self::woocommerce_term_bases();
 
 		$slug     = null;
 		$taxonomy = null;
@@ -242,6 +242,38 @@ class Seonix_Fix_Term_Meta_Description implements Seonix_Fix_Method {
 			'term_id'  => (int) $term->term_id,
 			'taxonomy' => (string) ( $term->taxonomy ?? $taxonomy ),
 		);
+	}
+
+	/**
+	 * WooCommerce product category / tag URL bases → taxonomy. The defaults
+	 * (/product-category/, /product-tag/) are always mapped — on a site without
+	 * WooCommerce the lookup simply finds no term. A store that renamed its
+	 * bases under Settings → Permalinks stores them in `woocommerce_permalinks`.
+	 *
+	 * @return array<string,string>
+	 */
+	private static function woocommerce_term_bases(): array {
+		$bases = array(
+			'product-category' => 'product_cat',
+			'product-tag'      => 'product_tag',
+		);
+		if ( ! class_exists( 'WooCommerce' ) || ! function_exists( 'get_option' ) ) {
+			return $bases;
+		}
+		$permalinks = get_option( 'woocommerce_permalinks', array() );
+		if ( ! is_array( $permalinks ) ) {
+			return $bases;
+		}
+		foreach ( array( 'category_base' => 'product_cat', 'tag_base' => 'product_tag' ) as $key => $taxonomy ) {
+			$custom = isset( $permalinks[ $key ] ) ? trim( (string) $permalinks[ $key ], '/' ) : '';
+			// A multi-segment base (shop/category) is matched on its last segment,
+			// which is the one directly before the term slug.
+			if ( '' !== $custom ) {
+				$parts                      = explode( '/', $custom );
+				$bases[ (string) end( $parts ) ] = $taxonomy;
+			}
+		}
+		return $bases;
 	}
 
 	// ─── SEO-engine detection + read/write ───────────────────────────────
