@@ -21,6 +21,7 @@
  *   POST   /tasks           - Task sink from the backend (since 2.5.0)
  *
  * SEO Fix routes live in class-seonix-seo-fix-controller.php (/seo-fix/*).
+ * WooCommerce product routes live in class-seonix-woo-products.php (/products).
  * All routes are mirrored under the legacy content-engine/v1 namespace.
  */
 
@@ -2464,7 +2465,18 @@ class Seonix_REST_API {
 		return true;
 	}
 
-	private function check_rate_limit( WP_REST_Request $request, $action, $max_per_minute = 60 ) {
+	/**
+	 * Per-API-key rate limit for backend-to-plugin routes.
+	 *
+	 * Public static since 2.20.0 so the WooCommerce product routes
+	 * (Seonix_Woo_Products) share the same buckets and key derivation.
+	 *
+	 * @param WP_REST_Request $request        Incoming request.
+	 * @param string          $action         Bucket name.
+	 * @param int             $max_per_minute Allowed calls per minute per key.
+	 * @return true|WP_Error
+	 */
+	public static function check_rate_limit( WP_REST_Request $request, $action, $max_per_minute = 60 ) {
 		$token = (string) $request->get_header( 'authorization' );
 		if ( '' === $token ) {
 			$token = (string) $request->get_header( 'X-Seonix-Key' );
@@ -2827,10 +2839,11 @@ class Seonix_REST_API {
 	 * Rebuild the SEO indexable after post creation.
 	 *
 	 * This ensures the SEO plugin processes the meta set via meta_input.
+	 * Public static since 2.20.0 for the WooCommerce product update route.
 	 *
 	 * @param int $post_id The post ID.
 	 */
-	private function rebuild_yoast_indexable( $post_id ) {
+	public static function rebuild_yoast_indexable( $post_id ) {
 		// Check if a compatible SEO plugin is active and its indexable class
 		// exists.
 		if ( ! class_exists( 'Yoast\WP\SEO\Repositories\Indexable_Repository' ) ) {

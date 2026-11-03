@@ -32,6 +32,7 @@ require_once SEONIX_DIR . 'includes/class-seonix-tasks.php';
 // keystroke rather than a degraded score.
 require_once SEONIX_DIR . 'includes/class-seonix-content-score.php';
 require_once SEONIX_DIR . 'includes/class-seonix-rest-api.php';
+require_once SEONIX_DIR . 'includes/class-seonix-woo-products.php';
 require_once SEONIX_DIR . 'includes/class-seonix-admin.php';
 require_once SEONIX_DIR . 'includes/class-seonix-admin-shell.php';
 require_once SEONIX_DIR . 'includes/class-seonix-onboarding.php';
@@ -170,6 +171,11 @@ function seonix_init() {
 
 	// REST API routes.
 	add_action( 'rest_api_init', array( $rest_api, 'register_routes' ) );
+
+	// WooCommerce product read/update routes (/products). Registered on every
+	// site; each handler answers 409 woocommerce_inactive without WooCommerce.
+	$woo_products = new Seonix_Woo_Products();
+	add_action( 'rest_api_init', array( $woo_products, 'register_routes' ) );
 
 	// Admin menu and assets.
 	add_action( 'admin_menu', array( $admin, 'add_menu_page' ) );

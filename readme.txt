@@ -79,12 +79,14 @@ Until step 3 succeeds, no outbound calls leave your site.
 **What data is sent**
 
 * **Site snapshot** (manual "Sync Now" button or weekly cron): for each public page, post, and WooCommerce product — `wp_id`, `content_type`, `title`, `slug`, `url`, `status`, `updated_at`. Post content body is NOT sent.
+* **WooCommerce product content** (WooCommerce stores only, and only when you run a product check or edit a product in Seonix): for each product being checked or edited — its description, short description, SEO title, meta description and focus keyphrase, image URLs and alt text, SKU, prices and currency, stock status, and its title, URL, status and product type. Nothing is sent before the plugin is connected, and no other products are read.
 * **Per-post events** on save/delete: same shape as above plus an action flag (`created` / `updated` / `deleted`).
 * **Connect handshake**: when Seonix completes the connection it reads your site name and site URL and stores the plugin's API key so it can call your site later.
 * Outbound calls go only to the Seonix endpoint authorized during connection.
 
 **What data is received**
 
+* **Product edits** (WooCommerce only): Seonix changes a product only when you press update for it in Seonix, and then only its description, short description, SEO title and meta description. Status, price, stock, images and every other product field are never changed.
 * **SEO tasks**: after Seonix scans your site (on connect and weekly), it sends your site's audit results — a list of SEO/technical/AI-search issues with a title, description, recommendation, severity, and the affected URL — which the plugin stores locally and shows on the Seonix Dashboard. The plugin can also pull this same list on demand via the "Refresh tasks" button. No personal data is received; the tasks describe your own site's content and configuration.
 
 **Terms and Privacy**
@@ -138,7 +140,7 @@ Yes. Go to `Seonix > Settings` and click "Regenerate Key". You will need to upda
 
 = What data is sent to Seonix? =
 
-See the "External Service" section above. Briefly: only basic metadata (title, URL, slug, status, modification time) about your pages, posts, and WooCommerce products. Post content body is never sent. No data is sent until you connect the plugin to a Seonix project.
+See the "External Service" section above. Briefly: basic metadata (title, URL, slug, status, modification time) about your pages, posts, and WooCommerce products. Post and page content body is never sent. The one exception is WooCommerce products: when you run a product check or edit a product in Seonix, the plugin sends that product's description, short description, SEO title and meta description (plus focus keyphrase), image URLs and alt text, SKU, prices, stock status, and its title, URL and status. Seonix writes a product only when you press update in Seonix. No data is sent until you connect the plugin to a Seonix project.
 
 = Can I connect to multiple Seonix projects? =
 
@@ -161,6 +163,7 @@ Go to `Seonix > Settings` and click "Regenerate Key". The previous key becomes i
 == Changelog ==
 
 = 2.20.0 =
+* New: WooCommerce product content for Seonix product checks and editing — read routes and a partial update that changes only the description, short description and SEO title/description.
 * New: WooCommerce product category and product tag pages get the one-click meta description fix, like blog categories. Custom category bases set under Settings → Permalinks are recognised too.
 * Improved: the weekly content sync reads pages, posts and WooCommerce products 200 at a time instead of all at once, so stores with large catalogues no longer run out of memory or time during the sync. What is sent is unchanged.
 
