@@ -36,7 +36,10 @@ class Seonix_Woo_Products {
 	private const READABLE_STATUSES = array( 'publish', 'private' );
 
 	/** Per-key cap for POST /products/{id}, same budget as the publish route. */
-	private const UPDATE_MAX_PER_MINUTE = 30;
+	private const READ_MAX_PER_MINUTE = 120;
+
+	/** Product updates per minute per API key. */
+	const UPDATE_MAX_PER_MINUTE = 30;
 
 	/**
 	 * Reports whether WooCommerce is active. Injectable so tests can flip it
@@ -96,9 +99,9 @@ class Seonix_Woo_Products {
 	 * @return WP_REST_Response|WP_Error
 	 */
 	public function handle_list( WP_REST_Request $request ) {
-		$inactive = $this->require_woocommerce();
-		if ( is_wp_error( $inactive ) ) {
-			return $inactive;
+		$blocked = $this->guard_read( $request );
+		if ( is_wp_error( $blocked ) ) {
+			return $blocked;
 		}
 
 		$ids = $this->parse_ids( $request->get_param( 'ids' ) );
@@ -130,9 +133,9 @@ class Seonix_Woo_Products {
 	 * @return WP_REST_Response|WP_Error
 	 */
 	public function handle_get( WP_REST_Request $request ) {
-		$inactive = $this->require_woocommerce();
-		if ( is_wp_error( $inactive ) ) {
-			return $inactive;
+		$blocked = $this->guard_read( $request );
+		if ( is_wp_error( $blocked ) ) {
+			return $blocked;
 		}
 
 		$loaded = $this->load_product( (int) $request->get_param( 'id' ) );
@@ -207,7 +210,7 @@ class Seonix_Woo_Products {
 		// that change — answer 409 with the current stamp instead.
 		$base_modified = $request->get_param( 'base_modified' );
 		if ( null !== $base_modified && '' !== $base_modified ) {
-			$base_ts = is_string( $base_modified ) ? strtotime( $base_modified ) : false;
+			$base_ts = $this->parse_rfc3339( $base_modified );
 			if ( false === $base_ts ) {
 				return new WP_Error(
 					'invalid_base_modified',
@@ -234,19 +237,45 @@ class Seonix_Woo_Products {
 		// WooCommerce's save hooks, transients and lookup tables run as they do
 		// for an edit in wp-admin. HTML is kept (it is the product page body)
 		// and filtered through wp_kses_post — no block conversion.
+		// A description holding markup the safe HTML filter removes (an embedded
+		// video, a form, inline styles, page-builder code) would lose it on a
+		// rewrite from Seonix, and products keep no revisions to undo with.
+		// Refuse those fields; the SEO title and description still go through.
+		foreach ( array( 'description' => 'post_content', 'short_description' => 'post_excerpt' ) as $field => $column ) {
+			if ( isset( $fields[ $field ] ) && $this->would_lose_markup( (string) $loaded['post']->{$column} ) ) {
+				return new WP_Error(
+					'rich_markup',
+					'This product text contains embedded content (a video, a form or custom code) that would be lost. Edit it on the site.',
+					array(
+						'status' => 409,
+						'field'  => $field,
+					)
+				);
+			}
+		}
+
 		if ( isset( $fields['description'] ) || isset( $fields['short_description'] ) ) {
+			// wp_slash: the WC data store hands the text to wp_update_post(),
+			// which wp_unslash()es it — without this "C:\dir" is saved as
+			// "C:dir". WooCommerce's own REST API slashes the same way
+			// (wp_filter_post_kses).
 			if ( isset( $fields['description'] ) ) {
-				$product->set_description( wp_kses_post( $fields['description'] ) );
+				$product->set_description( wp_slash( wp_kses_post( $fields['description'] ) ) );
 			}
 			if ( isset( $fields['short_description'] ) ) {
-				$product->set_short_description( wp_kses_post( $fields['short_description'] ) );
+				$product->set_short_description( wp_slash( wp_kses_post( $fields['short_description'] ) ) );
 			}
 			try {
 				$product->save();
 			} catch ( \Throwable $e ) {
+				// The exception text can carry SQL or file paths: log it, answer
+				// with a generic message.
+				if ( function_exists( 'wc_get_logger' ) ) {
+					wc_get_logger()->error( 'Seonix product update failed: ' . $e->getMessage(), array( 'source' => 'seonix' ) );
+				}
 				return new WP_Error(
 					'product_update_failed',
-					$e->getMessage(),
+					'The product could not be saved.',
 					array( 'status' => 500 )
 				);
 			}
@@ -317,6 +346,68 @@ class Seonix_Woo_Products {
 	}
 
 	/**
+	 * Gate shared by the read routes: WooCommerce active, the plugin connected
+	 * to Seonix (nothing is sent before that, as readme.txt promises) and a
+	 * per-key rate limit — one call reads up to 50 products.
+	 *
+	 * @param WP_REST_Request $request Incoming request.
+	 * @return true|WP_Error
+	 */
+	private function guard_read( WP_REST_Request $request ) {
+		$inactive = $this->require_woocommerce();
+		if ( is_wp_error( $inactive ) ) {
+			return $inactive;
+		}
+		if ( ! Seonix_Auth::is_connected() ) {
+			return new WP_Error( 'not_connected', 'The plugin is not connected to Seonix.', array( 'status' => 403 ) );
+		}
+		$rl = Seonix_REST_API::check_rate_limit( $request, 'product_read', self::READ_MAX_PER_MINUTE );
+		if ( is_wp_error( $rl ) ) {
+			return $rl;
+		}
+		return true;
+	}
+
+	/**
+	 * Strict RFC3339 parse ("2026-11-03T10:00:00+00:00" or "...Z"); false
+	 * for anything else, so "now" or a bare date cannot pass the guard.
+	 *
+	 * @param mixed $raw Raw value.
+	 * @return int|false Unix timestamp.
+	 */
+	private function parse_rfc3339( $raw ) {
+		if ( ! is_string( $raw ) ) {
+			return false;
+		}
+		$raw = trim( $raw );
+		foreach ( array( DATE_RFC3339, 'Y-m-d\TH:i:s\Z', DATE_RFC3339_EXTENDED ) as $format ) {
+			$dt = DateTimeImmutable::createFromFormat( $format, $raw, new DateTimeZone( 'UTC' ) );
+			if ( false !== $dt ) {
+				return $dt->getTimestamp();
+			}
+		}
+		return false;
+	}
+
+	/**
+	 * Whether rewriting this HTML through wp_kses_post would drop markup
+	 * (iframes, forms, style/script, svg, page-builder attributes): the safe
+	 * filter's output differs from the stored text once whitespace is ignored.
+	 *
+	 * @param string $html Stored HTML.
+	 * @return bool
+	 */
+	private function would_lose_markup( $html ) {
+		if ( '' === trim( $html ) ) {
+			return false;
+		}
+		$normalize = static function ( $s ) {
+			return preg_replace( '/\s+/', '', (string) $s );
+		};
+		return $normalize( wp_kses_post( $html ) ) !== $normalize( $html );
+	}
+
+	/**
 	 * Parse the ids query param: comma-separated positive integers, 1 to 50,
 	 * duplicates collapsed, request order kept.
 	 *
@@ -325,6 +416,15 @@ class Seonix_Woo_Products {
 	 */
 	private function parse_ids( $raw ) {
 		if ( is_array( $raw ) ) {
+			foreach ( $raw as $part ) {
+				if ( ! is_scalar( $part ) ) {
+					return new WP_Error(
+						'invalid_ids',
+						'ids must be a comma-separated list of positive integers.',
+						array( 'status' => 400 )
+					);
+				}
+			}
 			$raw = implode( ',', array_map( 'strval', $raw ) );
 		}
 		$raw = is_scalar( $raw ) ? trim( (string) $raw ) : '';

@@ -53,10 +53,11 @@ final class WooProductsRouteTest extends TestCase {
 
 		Functions\when( 'rest_ensure_response' )->returnArg();
 		Functions\when( 'is_plugin_active' )->justReturn( false );
-		Functions\when( 'get_option' )->justReturn( array() );
+		// Connected to Seonix (the read routes send nothing before that).
+		Functions\when( 'get_option' )->alias( static fn ( $name, $default = false ) => 'seonix_connected' === $name ? true : array() );
 		Functions\when( 'sanitize_text_field' )->alias( static fn ( $v ) => trim( strip_tags( (string) $v ) ) );
 		Functions\when( 'wp_kses_post' )->alias(
-			static fn ( $v ) => (string) preg_replace( '#<script\b[^>]*>.*?</script>#is', '', (string) $v )
+			static fn ( $v ) => (string) preg_replace( '#<(script|iframe|style)\b[^>]*>.*?</\1>#is', '', (string) $v )
 		);
 		Functions\when( 'get_permalink' )->alias( static fn ( $id ) => "https://shop.test/product/$id/" );
 		Functions\when( 'get_woocommerce_currency' )->justReturn( 'EUR' );
@@ -285,6 +286,26 @@ final class WooProductsRouteTest extends TestCase {
 		$this->assertSame( array( 30 ), $this->cleaned );
 	}
 
+	public function test_update_slashes_descriptions_for_wp_update_post(): void {
+		$product = $this->seedProduct( 39 );
+
+		$this->routes->handle_update( new WP_REST_Request( array(
+			'id'                => 39,
+			'description'       => '<p>Path C:\\clay and 1\\2</p>',
+			'short_description' => '<p>A \\ B</p>',
+		) ) );
+
+		// The WC data store passes the text to wp_update_post(), which
+		// unslashes it once: what is set must be slashed once.
+		$this->assertSame(
+			array(
+				array( 'set_description', wp_slash( '<p>Path C:\\clay and 1\\2</p>' ) ),
+				array( 'set_short_description', wp_slash( '<p>A \\ B</p>' ) ),
+			),
+			$product->calls
+		);
+	}
+
 	public function test_update_seo_title_only_writes_only_the_title_keys(): void {
 		$product = $this->seedProduct( 31 );
 
@@ -397,6 +418,53 @@ final class WooProductsRouteTest extends TestCase {
 
 		$this->assertSame( 'invalid_base_modified', $result->get_error_code() );
 		$this->assertSame( array(), $this->meta_writes );
+	}
+
+	public function test_update_rejects_lenient_dates(): void {
+		$this->seedProduct( 38 );
+		foreach ( array( 'now', '2026-11-01', '@1793000000' ) as $raw ) {
+			$result = $this->routes->handle_update( new WP_REST_Request( array(
+				'id'            => 38,
+				'seo_title'     => 'T',
+				'base_modified' => $raw,
+			) ) );
+			$this->assertSame( 'invalid_base_modified', $result->get_error_code(), $raw );
+		}
+		$this->assertSame( array(), $this->meta_writes );
+	}
+
+	public function test_update_refuses_to_rewrite_a_description_with_embedded_content(): void {
+		$product = $this->seedProduct( 39, array(), array(
+			'post_content' => '<p>Watch it:</p><iframe src="https://www.youtube.com/embed/x"></iframe>',
+		) );
+
+		$result = $this->routes->handle_update( new WP_REST_Request( array(
+			'id'          => 39,
+			'description' => '<p>New text</p>',
+		) ) );
+
+		$this->assertSame( 'rich_markup', $result->get_error_code() );
+		$this->assertSame( 409, $result->get_error_data()['status'] );
+		$this->assertSame( 'description', $result->get_error_data()['field'] );
+		$this->assertSame( 0, $product->save_calls );
+
+		// The SEO fields of the same product still go through.
+		$ok = $this->routes->handle_update( new WP_REST_Request( array(
+			'id'        => 39,
+			'seo_title' => 'Video product',
+		) ) );
+		$this->assertIsArray( $ok );
+		$this->assertSame( array( 'seo_title' ), $ok['updated'] );
+	}
+
+	public function test_reads_are_refused_before_the_plugin_is_connected(): void {
+		Functions\when( 'get_option' )->justReturn( false );
+		$this->seedProduct( 40 );
+
+		$result = $this->routes->handle_get( new WP_REST_Request( array( 'id' => 40 ) ) );
+
+		$this->assertSame( 'not_connected', $result->get_error_code() );
+		$this->assertSame( 403, $result->get_error_data()['status'] );
 	}
 
 	public function test_update_without_fields_is_rejected(): void {

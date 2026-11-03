@@ -2469,7 +2469,8 @@ class Seonix_REST_API {
 	 * Per-API-key rate limit for backend-to-plugin routes.
 	 *
 	 * Public static since 2.20.0 so the WooCommerce product routes
-	 * (Seonix_Woo_Products) share the same buckets and key derivation.
+	 * (Seonix_Woo_Products) share the same key derivation; each route
+	 * passes its own bucket name.
 	 *
 	 * @param WP_REST_Request $request        Incoming request.
 	 * @param string          $action         Bucket name.
