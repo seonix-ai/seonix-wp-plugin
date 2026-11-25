@@ -37,7 +37,7 @@ class Seonix_Redirects_Admin {
 	/** @var Seonix_Redirects_Log|null */
 	private $log;
 
-	public function __construct( Seonix_Redirects_Store $store, Seonix_Admin_Shell $shell = null, Seonix_Redirects_Log $log = null ) {
+	public function __construct( Seonix_Redirects_Store $store, ?Seonix_Admin_Shell $shell = null, ?Seonix_Redirects_Log $log = null ) {
 		$this->store = $store;
 		$this->shell = $shell ?? new Seonix_Admin_Shell( $store );
 		$this->log   = $log;

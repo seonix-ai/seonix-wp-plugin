@@ -40,7 +40,7 @@ class Seonix_Admin_Shell {
 	/**
 	 * @param Seonix_Redirects_Store|null $redirects Store for the tab badge.
 	 */
-	public function __construct( Seonix_Redirects_Store $redirects = null ) {
+	public function __construct( ?Seonix_Redirects_Store $redirects = null ) {
 		$this->redirects = $redirects;
 	}
 

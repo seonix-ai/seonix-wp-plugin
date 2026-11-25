@@ -50,7 +50,7 @@ class Seonix_Admin {
 	/** @var Seonix_Admin_Shell */
 	private $shell;
 
-	public function __construct( Seonix_Sync $sync = null, Seonix_Tasks $tasks = null, Seonix_Admin_Shell $shell = null ) {
+	public function __construct( ?Seonix_Sync $sync = null, ?Seonix_Tasks $tasks = null, ?Seonix_Admin_Shell $shell = null ) {
 		$this->sync  = $sync;
 		$this->tasks = $tasks ?? new Seonix_Tasks();
 		$this->shell = $shell ?? new Seonix_Admin_Shell();
