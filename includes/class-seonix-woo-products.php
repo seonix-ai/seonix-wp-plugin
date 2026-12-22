@@ -26,7 +26,8 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class Seonix_Woo_Products {
 
-	private const NAMESPACE        = 'seonix/v1';
+	// Not named NAMESPACE: PHP 8.6 deprecates that constant name.
+	private const REST_NAMESPACE   = 'seonix/v1';
 	private const LEGACY_NAMESPACE = 'content-engine/v1';
 
 	/** Upper bound for GET /products?ids=… — one Seonix product check page. */
@@ -35,7 +36,7 @@ class Seonix_Woo_Products {
 	/** Statuses a product must have to be readable or writable here. */
 	private const READABLE_STATUSES = array( 'publish', 'private' );
 
-	/** Per-key cap for POST /products/{id}, same budget as the publish route. */
+	/** Product reads per minute per API key; one call returns up to MAX_BATCH. */
 	private const READ_MAX_PER_MINUTE = 120;
 
 	/** Product updates per minute per API key. */
@@ -64,7 +65,7 @@ class Seonix_Woo_Products {
 	 * backend-facing route (API-key auth via Seonix_Auth::validate_request).
 	 */
 	public function register_routes() {
-		foreach ( array( self::NAMESPACE, self::LEGACY_NAMESPACE ) as $ns ) {
+		foreach ( array( self::REST_NAMESPACE, self::LEGACY_NAMESPACE ) as $ns ) {
 			register_rest_route( $ns, '/products', array(
 				'methods'             => 'GET',
 				'callback'            => array( $this, 'handle_list' ),

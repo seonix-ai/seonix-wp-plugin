@@ -103,7 +103,9 @@ class Seonix_Sync {
 	/**
 	 * Append every published post of one type to $items, COLLECT_BATCH at a
 	 * time. Meta and term caches are not primed: the item reads only core
-	 * post fields and the permalink.
+	 * post fields and the permalink. The ID tie-break keeps the order stable
+	 * between batches — with equal titles or dates MySQL may otherwise return
+	 * the same row on two pages and skip another.
 	 *
 	 * @param array  $items     Collected items (appended in place).
 	 * @param string $post_type Post type and content_type value.
@@ -117,8 +119,10 @@ class Seonix_Sync {
 				'post_status'            => 'publish',
 				'posts_per_page'         => self::COLLECT_BATCH,
 				'paged'                  => $paged,
-				'orderby'                => $orderby,
-				'order'                  => $order,
+				'orderby'                => array(
+					$orderby => $order,
+					'ID'     => $order,
+				),
 				'no_found_rows'          => true,
 				'update_post_meta_cache' => false,
 				'update_post_term_cache' => false,
@@ -134,7 +138,8 @@ class Seonix_Sync {
 			}
 			// Drop the batch's post objects from the runtime object cache so a
 			// big catalogue does not keep every product in memory (WP 6.0+).
-			if ( function_exists( 'wp_cache_flush_runtime' ) ) {
+			if ( function_exists( 'wp_cache_flush_runtime' )
+				&& ( ! function_exists( 'wp_cache_supports' ) || wp_cache_supports( 'flush_runtime' ) ) ) {
 				wp_cache_flush_runtime();
 			}
 		}

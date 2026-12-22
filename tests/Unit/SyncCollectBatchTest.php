@@ -62,6 +62,8 @@ final class SyncCollectBatchTest extends TestCase {
 			$this->assertSame( Seonix_Sync::COLLECT_BATCH, $args['posts_per_page'] );
 			$this->assertTrue( $args['no_found_rows'] );
 			$this->assertFalse( $args['update_post_meta_cache'] );
+			// Equal titles or dates must not shuffle rows between batches.
+			$this->assertSame( 'ID', array_keys( $args['orderby'] )[1] );
 		}
 		// Pages: 3 batches (the last one short stops the loop); posts: the same.
 		$page_queries = array_filter( $this->queries, static fn ( $a ) => 'page' === $a['post_type'] );
