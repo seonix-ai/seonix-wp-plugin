@@ -37,7 +37,7 @@ class Seonix_REST_API {
 	/** @var Seonix_Tasks */
 	private $tasks;
 
-	private const NAMESPACE = 'seonix/v1';
+	private const REST_NAMESPACE = 'seonix/v1';
 
 	/**
 	 * Per-user cap for POST /score.
@@ -83,7 +83,7 @@ class Seonix_REST_API {
 		'webp' => 'image/webp',
 	);
 
-	public function __construct( Seonix_Sync $sync = null, Seonix_Tasks $tasks = null ) {
+	public function __construct( ?Seonix_Sync $sync = null, ?Seonix_Tasks $tasks = null ) {
 		$this->sync  = $sync;
 		$this->tasks = $tasks ?? new Seonix_Tasks();
 	}
@@ -93,7 +93,7 @@ class Seonix_REST_API {
 	 * (content-engine/v1) namespaces so existing integrations continue to work.
 	 */
 	public function register_routes() {
-		foreach ( array( self::NAMESPACE, self::LEGACY_NAMESPACE ) as $ns ) {
+		foreach ( array( self::REST_NAMESPACE, self::LEGACY_NAMESPACE ) as $ns ) {
 			// Publish (create/update) a post — legacy alias.
 			register_rest_route( $ns, '/publish', array(
 				'methods'             => 'POST',
@@ -233,7 +233,7 @@ class Seonix_REST_API {
 		// Consequently it is NOT mirrored into the legacy content-engine/v1
 		// namespace: it has no external clients to keep working, and mirroring
 		// it would only widen the attack surface.
-		register_rest_route( self::NAMESPACE, '/score', array(
+		register_rest_route( self::REST_NAMESPACE, '/score', array(
 			'methods'             => 'POST',
 			'callback'            => array( $this, 'handle_score' ),
 			'permission_callback' => array( $this, 'score_permission' ),

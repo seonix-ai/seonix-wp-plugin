@@ -2,7 +2,7 @@
 Contributors: seonix
 Tags: seo, ai-search, llms-txt, indexnow, aeo
 Requires at least: 6.2
-Tested up to: 7.1
+Tested up to: 7.2
 Requires PHP: 7.4
 Stable tag: 2.20.0
 License: GPLv2 or later
@@ -166,6 +166,11 @@ Go to `Seonix > Settings` and click "Regenerate Key". The previous key becomes i
 * New: WooCommerce product content for Seonix product checks and editing — read routes and a partial update that changes only the description, short description and SEO title/description.
 * New: WooCommerce product category and product tag pages get the one-click meta description fix, like blog categories. Custom category bases set under Settings → Permalinks are recognised too.
 * Improved: the weekly content sync reads pages, posts and WooCommerce products 200 at a time instead of all at once, so stores with large catalogues no longer run out of memory or time during the sync. What is sent is unchanged.
+
+= 2.19.1 =
+* Tested with WordPress 7.2.
+* Fixed: on PHP 8.6 every page load wrote a "Declaring class constant called 'namespace' is deprecated" notice to the debug log on sites with WP_DEBUG on. The REST routes keep the same address.
+* Fixed: PHP 8.4 and newer no longer log "Implicitly marking parameter as nullable is deprecated" for the plugin's optional constructor arguments.
 
 = 2.19.0 =
 * New: a robots.txt review in the Site Health task. When robots.txt blocks the whole site, the task shows the file your site really serves, works out where the block comes from and, if it is a robots.txt file in the site root, shows the exact line that will change. You confirm the change, Seonix re-checks the live file afterwards, and you can undo it. If the block comes from another plugin, your host or a CDN, or the site is not production, nothing is offered and the task explains where to look. Runs on your site, on every plan.

@@ -32,7 +32,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 
 class Seonix_Redirects_Controller {
 
-	private const NAMESPACE        = 'seonix/v1';
+	private const REST_NAMESPACE   = 'seonix/v1';
 	private const LEGACY_NAMESPACE = 'content-engine/v1';
 	private const BASE             = '/redirects';
 
@@ -44,7 +44,7 @@ class Seonix_Redirects_Controller {
 	}
 
 	public function register_routes(): void {
-		foreach ( array( self::NAMESPACE, self::LEGACY_NAMESPACE ) as $ns ) {
+		foreach ( array( self::REST_NAMESPACE, self::LEGACY_NAMESPACE ) as $ns ) {
 			register_rest_route( $ns, self::BASE, array(
 				'methods'             => 'GET',
 				'callback'            => array( $this, 'handle_list' ),

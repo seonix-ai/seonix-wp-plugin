@@ -39,7 +39,7 @@ class Seonix_Fix_Redirect implements Seonix_Fix_Method {
 	/** @var Seonix_Redirects_Store */
 	private $store;
 
-	public function __construct( Seonix_SEO_Fix_History $history, $wpdb = null, Seonix_Redirects_Store $store = null ) {
+	public function __construct( Seonix_SEO_Fix_History $history, $wpdb = null, ?Seonix_Redirects_Store $store = null ) {
 		$this->history = $history;
 		$this->wpdb    = $wpdb ?? $GLOBALS['wpdb'];
 		$this->store   = $store ?? new Seonix_Redirects_Store( $wpdb );
