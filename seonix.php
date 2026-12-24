@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Seonix SEO
  * Description: AI search visibility out of the box — llms.txt and IndexNow work without an account. Connect Seonix for site audits inside WordPress, AI-written articles, one-click technical fixes, and publishing on autopilot.
- * Version:     2.20.0
+ * Version:     2.20.1
  * Requires at least: 6.2
  * Requires PHP: 7.4
  * Author:      Seonix
@@ -17,7 +17,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'SEONIX_VERSION', '2.20.0' );
+define( 'SEONIX_VERSION', '2.20.1' );
 define( 'SEONIX_FILE', __FILE__ );
 define( 'SEONIX_DIR', plugin_dir_path( __FILE__ ) );
 define( 'SEONIX_URL', plugin_dir_url( __FILE__ ) );
@@ -42,6 +42,7 @@ require_once SEONIX_DIR . 'includes/class-seonix-post-columns.php';
 require_once SEONIX_DIR . 'includes/class-seonix-llmtxt.php';
 require_once SEONIX_DIR . 'includes/class-seonix-schema.php';
 require_once SEONIX_DIR . 'includes/class-seonix-business-profile.php';
+require_once SEONIX_DIR . 'includes/class-seonix-image-loading.php';
 
 // Agent-facing render-time annotators (Chrome Lighthouse "Agentic Browsing").
 // Both are inert until their option is flipped by the matching SEO Fix method.
@@ -206,6 +207,9 @@ function seonix_init() {
 	// only — themes that override `the_content` for other surfaces can
 	// pull the same file in manually.
 	add_action( 'wp_enqueue_scripts', 'seonix_enqueue_content_styles' );
+
+	// Lazy loading for the images of Seonix articles, added at render time.
+	( new Seonix_Image_Loading() )->register();
 
 	// Emit the article's JSON-LD structured data in <head>. In the default
 	// "auto" mode this self-suppresses when a dedicated SEO plugin is active,
