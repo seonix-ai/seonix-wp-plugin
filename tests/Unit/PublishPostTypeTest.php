@@ -34,6 +34,9 @@ final class PublishPostTypeTest extends TestCase {
 		'product'   => array( 'product_cat' ),
 	);
 
+	/** Status of an existing post, 'publish' when not listed. @var array<int,string> */
+	private array $statuses = array();
+
 	/** Captured wp_update_post / wp_insert_post postarr. @var array<int,array{fn:string,data:array}> */
 	private array $writes = array();
 
@@ -74,8 +77,16 @@ final class PublishPostTypeTest extends TestCase {
 					return null;
 				}
 				// Empty body: the inline-image sideload bails right away.
-				return new WP_Post( array( 'ID' => $id, 'post_type' => $this->types[ $id ] ) );
+				return new WP_Post( array(
+					'ID'          => $id,
+					'post_type'   => $this->types[ $id ],
+					'post_status' => $this->statuses[ $id ] ?? 'publish',
+				) );
 			}
+		);
+		// Core: public built-in types and publicly queryable custom ones.
+		Functions\when( 'is_post_type_viewable' )->alias(
+			static fn ( $type ) => in_array( $type, array( 'post', 'page', 'attachment', 'portfolio', 'product' ), true )
 		);
 		Functions\when( 'get_post_type' )->alias(
 			fn ( $id ) => $this->types[ (int) $id ] ?? false
@@ -231,6 +242,54 @@ final class PublishPostTypeTest extends TestCase {
 		$this->assertInstanceOf( \WP_Error::class, $response );
 		$this->assertSame( 'post_not_found', $response->get_error_code() );
 		$this->assertSame( array(), $this->writes );
+	}
+
+	/**
+	 * @dataProvider not_an_article
+	 */
+	public function test_update_of_a_record_seonix_does_not_manage_is_refused( string $type, string $status ): void {
+		$this->types[42]    = $type;
+		$this->statuses[42] = $status;
+
+		$response = $this->api->handle_publish( $this->request( array( 'wp_post_id' => 42 ) ) );
+
+		$this->assertInstanceOf( \WP_Error::class, $response );
+		$this->assertSame( 'post_not_editable', $response->get_error_code() );
+		// A 404 (or post_creation_failed) makes the backend publish the article
+		// as a new post, so this has to be a different answer.
+		$this->assertSame( 422, $response->get_error_data()['status'] );
+		$this->assertSame( array(), $this->writes );
+	}
+
+	public function not_an_article(): array {
+		return array(
+			'reusable block'     => array( 'wp_block', 'publish' ),
+			'menu item'          => array( 'nav_menu_item', 'publish' ),
+			'template'           => array( 'wp_template', 'publish' ),
+			'revision'           => array( 'revision', 'inherit' ),
+			'media file'         => array( 'attachment', 'inherit' ),
+			'order'              => array( 'shop_order', 'wc-processing' ),
+			'custom status page' => array( 'page', 'wc-processing' ),
+		);
+	}
+
+	/**
+	 * @dataProvider managed_statuses
+	 */
+	public function test_update_works_for_every_status_seonix_publishes_into( string $status ): void {
+		$this->types[42]    = 'post';
+		$this->statuses[42] = $status;
+
+		$response = $this->api->handle_publish( $this->request( array( 'wp_post_id' => 42 ) ) );
+
+		$this->assertSame( 42, $response['post_id'] );
+	}
+
+	public function managed_statuses(): array {
+		return array(
+			array( 'publish' ), array( 'draft' ), array( 'pending' ),
+			array( 'private' ), array( 'future' ), array( 'trash' ),
+		);
 	}
 
 	/**

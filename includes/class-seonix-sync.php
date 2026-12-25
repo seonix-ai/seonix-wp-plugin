@@ -59,6 +59,11 @@ class Seonix_Sync {
 			return $args;
 		}
 
+		// These requests carry the site key. WordPress would follow a redirect
+		// and send the same headers to whatever host it names, so the answer of
+		// the engine itself is final.
+		$args['redirection'] = 0;
+
 		// `headers` is documented as an array but WP_Http also accepts a raw
 		// string; overwriting that with an array would drop whatever the caller
 		// set, so leave those requests alone rather than corrupt them.

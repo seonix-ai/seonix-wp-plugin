@@ -81,10 +81,9 @@ class Seonix_LLMTxt {
 			header( 'Last-Modified: ' . $last_modified );
 		}
 
-		header( 'Content-Type: text/markdown; charset=utf-8' );
-		header( 'X-Robots-Tag: noindex, follow' );
-		header( 'ETag: ' . $etag );
-		header( 'Cache-Control: public, max-age=3600, must-revalidate' );
+		foreach ( self::response_headers( $etag ) as $line ) {
+			header( $line );
+		}
 
 		// The body is plain text/markdown (Content-Type: text/markdown), NOT
 		// HTML — every field is normalized via clean_text() (tags stripped,
@@ -94,6 +93,24 @@ class Seonix_LLMTxt {
 		// entity was doubled). Emit the raw markdown.
 		echo $content; // phpcs:ignore WordPress.Security.EscapeOutput.OutputNotEscaped -- plain text/markdown response; fields normalized in clean_text(), esc_html corrupts "&" and markdown.
 		exit;
+	}
+
+	/**
+	 * Headers of a full (200) answer.
+	 *
+	 * @param string $etag Quoted ETag of the body.
+	 * @return string[]
+	 */
+	public static function response_headers( $etag ) {
+		return array(
+			'Content-Type: text/markdown; charset=utf-8',
+			// The body quotes titles and excerpts of the site: a browser must
+			// not guess that it is HTML.
+			'X-Content-Type-Options: nosniff',
+			'X-Robots-Tag: noindex, follow',
+			'ETag: ' . $etag,
+			'Cache-Control: public, max-age=3600, must-revalidate',
+		);
 	}
 
 	/**

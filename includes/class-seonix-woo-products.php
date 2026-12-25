@@ -267,7 +267,14 @@ class Seonix_Woo_Products {
 				$product->set_short_description( wp_slash( wp_kses_post( $fields['short_description'] ) ) );
 			}
 			try {
-				$product->save();
+				// The data store saves both texts together: the one that was not
+				// sent has to stay exactly as the owner wrote it.
+				Seonix_Content_Write::keep_unchanged_text(
+					$post_id,
+					static function () use ( $product ) {
+						return $product->save();
+					}
+				);
 			} catch ( \Throwable $e ) {
 				// The exception text can carry SQL or file paths: log it, answer
 				// with a generic message.

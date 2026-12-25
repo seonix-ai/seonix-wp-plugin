@@ -82,13 +82,13 @@ abstract class Seonix_Fix_Single_Meta implements Seonix_Fix_Method {
 			}
 			$current = (string) get_post_meta( $post_id, $key, true );
 		}
-		return $this->describe_result( $post_id, $current, (string) $params['suggested_value'] );
+		return $this->describe_result( $post_id, $current, $this->clean_value( (string) $params['suggested_value'] ) );
 	}
 
 	public function apply( array $params ) {
 		$post_id   = (int) $params['post_id'];
 		$field     = $this->bridge_field();
-		$suggested = (string) $params['suggested_value'];
+		$suggested = $this->clean_value( (string) $params['suggested_value'] );
 
 		if ( null !== $field ) {
 			$current = $this->bridge_current( $post_id, $field );
@@ -204,6 +204,15 @@ abstract class Seonix_Fix_Single_Meta implements Seonix_Fix_Method {
 			'before' => array( 'value' => (string) ( $entry['after_state']['value'] ?? '' ) ),
 			'after'  => array( 'value' => $old_val ),
 		);
+	}
+
+	/**
+	 * The value as it will be stored. Plain text only: themes print an alt text
+	 * straight from post meta, not all of them escape it. The bridge sanitizes
+	 * its fields itself.
+	 */
+	protected function clean_value( string $value ): string {
+		return null === $this->bridge_field() ? sanitize_text_field( $value ) : $value;
 	}
 
 	private function describe_result( int $post_id, string $current, string $suggested ): array {

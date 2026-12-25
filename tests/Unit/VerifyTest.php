@@ -139,11 +139,10 @@ final class VerifyTest extends TestCase {
         // The dashboard verifies routinely (channel panel, connect flow). Those
         // must not each re-push the whole inventory.
         Functions\when( 'get_option' )->alias(
-            static fn ( $name, $default = '' ) => match ( $name ) {
+            static fn ( $name, $default = '' ) => array(
                 'seonix_connected'  => true,
                 'seonix_engine_url' => 'https://example.com',
-                default             => $default,
-            }
+            )[ $name ] ?? $default
         );
 
         $this->api->handle_verify( $this->makeRequest( [ 'engine_url' => 'https://example.com' ] ) );
@@ -155,11 +154,10 @@ final class VerifyTest extends TestCase {
         // Moving a site between backends (dev → prod) or between projects has
         // to re-push, or the new backend inherits an empty inventory.
         Functions\when( 'get_option' )->alias(
-            static fn ( $name, $default = '' ) => match ( $name ) {
+            static fn ( $name, $default = '' ) => array(
                 'seonix_connected'  => true,
                 'seonix_engine_url' => 'https://old-backend.example.com',
-                default             => $default,
-            }
+            )[ $name ] ?? $default
         );
 
         $this->api->handle_verify( $this->makeRequest( [ 'engine_url' => 'https://example.com' ] ) );

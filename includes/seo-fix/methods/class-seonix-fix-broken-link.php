@@ -55,6 +55,13 @@ class Seonix_Fix_Broken_Link implements Seonix_Fix_Method {
 			if ( $params['old_url'] === $params['new_url'] ) {
 				return new WP_Error( 'noop_params', 'old_url and new_url must differ.', array( 'status' => 400 ) );
 			}
+			// Both values end up in the page: new_url now, old_url on rollback.
+			if ( '' === self::clean_url( $params['new_url'] ) ) {
+				return new WP_Error( 'invalid_new_url', 'new_url must be an http(s) URL or a path on this site.', array( 'status' => 400 ) );
+			}
+			if ( ! self::is_plain_url_text( $params['old_url'] ) ) {
+				return new WP_Error( 'invalid_old_url', 'old_url contains characters a URL cannot have.', array( 'status' => 400 ) );
+			}
 		}
 		return true;
 	}
@@ -67,7 +74,7 @@ class Seonix_Fix_Broken_Link implements Seonix_Fix_Method {
 		$mode   = isset( $params['mode'] ) ? (string) $params['mode'] : 'rewrite';
 		$result = ( 'remove_link' === $mode )
 			? $this->describe_anchor_removal( $post, (string) $params['old_url'] )
-			: $this->describe_replacement( $post, $params['old_url'], $params['new_url'] );
+			: $this->describe_replacement( $post, $params['old_url'], self::clean_url( $params['new_url'] ) );
 
 		// Builder preview: a page builder owns this post's layout, so apply()
 		// will skip the primary write. Reflect that here instead of previewing a
@@ -91,7 +98,7 @@ class Seonix_Fix_Broken_Link implements Seonix_Fix_Method {
 
 		$result = ( 'remove_link' === $mode )
 			? $this->describe_anchor_removal( $post, (string) $params['old_url'] )
-			: $this->describe_replacement( $post, $params['old_url'], $params['new_url'] );
+			: $this->describe_replacement( $post, $params['old_url'], self::clean_url( $params['new_url'] ) );
 
 		$primary_no_op = ! empty( $result['no_op'] );
 
@@ -108,7 +115,7 @@ class Seonix_Fix_Broken_Link implements Seonix_Fix_Method {
 			// through to deep mode.
 			$primary_written = false;
 		} else {
-			$update = Seonix_Content_Write::update_preserving_modified( array(
+			$update = Seonix_Content_Write::update_stored_content( array(
 				'ID'           => (int) $post->ID,
 				// wp_slash: wp_update_post() wp_unslash()es its input, so content
 				// derived from the DB-read post_content must be re-slashed to keep
@@ -129,7 +136,7 @@ class Seonix_Fix_Broken_Link implements Seonix_Fix_Method {
 		$deep_capped = false;
 		$deep = ( 'remove_link' === $mode )
 			? $this->deep_remove_other_posts( (int) $post->ID, (string) $params['old_url'], $deep_capped )
-			: $this->deep_rewrite_other_posts( (int) $post->ID, $params['old_url'], $params['new_url'], $deep_capped );
+			: $this->deep_rewrite_other_posts( (int) $post->ID, $params['old_url'], self::clean_url( $params['new_url'] ), $deep_capped );
 
 		// Did this apply change anything at all? A builder-skipped primary with no
 		// deep rewrites changed nothing — report no_op so the controller records
@@ -232,11 +239,11 @@ class Seonix_Fix_Broken_Link implements Seonix_Fix_Method {
 			$total = 0;
 			foreach ( $pairs as $pair ) {
 				$c = 0;
-				$replaced = $this->replace_url_bounded( $pair[0], $pair[1], $replaced, $c );
+				$replaced = $this->replace_url_bounded( $pair[0], $pair[1], $replaced, $c, true );
 				$total += $c;
 			}
 			if ( $total > 0 && $replaced !== $row->post_content ) {
-				$ok = Seonix_Content_Write::update_preserving_modified( array(
+				$ok = Seonix_Content_Write::update_stored_content( array(
 					'ID'           => (int) $row->ID,
 					// wp_slash: $replaced comes from the DB-read post_content;
 					// wp_update_post() unslashes, so re-slash to preserve backslashes.
@@ -295,7 +302,7 @@ class Seonix_Fix_Broken_Link implements Seonix_Fix_Method {
 			);
 		}
 
-		if ( '' === $old_url || '' === $new_url ) {
+		if ( '' === $old_url || '' === $new_url || ! self::is_plain_url_text( $old_url ) ) {
 			return new WP_Error(
 				'invalid_history_entry',
 				'History entry is missing the URLs needed to reverse this fix.',
@@ -316,13 +323,15 @@ class Seonix_Fix_Broken_Link implements Seonix_Fix_Method {
 			// Reverse direction: put new_url back to old_url. Reusing
 			// url_variant_pairs keeps the absolute/relative handling identical to
 			// apply, just swapped.
-			foreach ( $this->url_variant_pairs( $new_url, $old_url ) as $pair ) {
-				$c       = 0;
-				$content = $this->replace_url_bounded( $pair[0], $pair[1], $content, $c );
-				$total  += $c;
+			foreach ( self::written_forms( $new_url ) as $written ) {
+				foreach ( $this->url_variant_pairs( $written, $old_url ) as $pair ) {
+					$c       = 0;
+					$content = $this->replace_url_bounded( $pair[0], $pair[1], $content, $c );
+					$total  += $c;
+				}
 			}
 			if ( $total > 0 && $content !== $post->post_content ) {
-				$ok = Seonix_Content_Write::update_preserving_modified( array(
+				$ok = Seonix_Content_Write::update_stored_content( array(
 					'ID'           => (int) $post_id,
 					// wp_slash: content is DB-read; wp_update_post() unslashes it.
 					'post_content' => wp_slash( $content ),
@@ -354,9 +363,20 @@ class Seonix_Fix_Broken_Link implements Seonix_Fix_Method {
 	 * @return int[]
 	 */
 	private function rollback_target_ids( array $entry ): array {
+		// A preview, or a run that found nothing to change, wrote no page: links
+		// to new_url there are the owner's own.
+		if ( in_array(
+			$entry['status'] ?? '',
+			array( Seonix_SEO_Fix_History::STATUS_DRY_RUN, Seonix_SEO_Fix_History::STATUS_ALREADY_APPLIED ),
+			true
+		) ) {
+			return array();
+		}
+
 		$ids     = array();
 		$primary = (int) ( $entry['target_id'] ?? 0 );
-		if ( $primary > 0 ) {
+		// 0 replacements = only other posts were rewritten (deep mode).
+		if ( $primary > 0 && 0 !== ( $entry['after_state']['replacements'] ?? null ) ) {
 			$ids[ $primary ] = true;
 		}
 		$deep = $entry['after_state']['deep_rewrites'] ?? null;
@@ -387,7 +407,7 @@ class Seonix_Fix_Broken_Link implements Seonix_Fix_Method {
 		$total_count  = 0;
 		foreach ( $this->url_variant_pairs( $old_url, $new_url ) as $pair ) {
 			$count    = 0;
-			$replaced = $this->replace_url_bounded( $pair[0], $pair[1], $replaced, $count );
+			$replaced = $this->replace_url_bounded( $pair[0], $pair[1], $replaced, $count, true );
 			$total_count += $count;
 		}
 		$is_no_op = 0 === $total_count;
@@ -545,7 +565,7 @@ class Seonix_Fix_Broken_Link implements Seonix_Fix_Method {
 			$count = 0;
 			$replaced = $this->strip_anchors( (string) $row->post_content, $old_url, $count );
 			if ( $count > 0 && $replaced !== $row->post_content ) {
-				$ok = Seonix_Content_Write::update_preserving_modified( array(
+				$ok = Seonix_Content_Write::update_stored_content( array(
 					'ID'           => (int) $row->ID,
 					// wp_slash: $replaced comes from the DB-read post_content;
 					// wp_update_post() unslashes, so re-slash to preserve backslashes.
@@ -570,7 +590,8 @@ class Seonix_Fix_Broken_Link implements Seonix_Fix_Method {
 	 *
 	 *  - LEFT: the preceding character must not be a host/path character
 	 *    ([A-Za-z0-9_.-]), so a path needle can't match mid-URL (the char
-	 *    before a legit occurrence is a quote, whitespace, '(' or '=').
+	 *    before a legit occurrence is a quote, whitespace, '(' or '='). Nor a
+	 *    backslash: "https:\/\/other.com\/foo" is a URL with escaped slashes.
 	 *  - RIGHT: the following character must not extend the path
 	 *    ([A-Za-z0-9_.-] or '/'), so "/foo" never matches inside "/foo-bar"
 	 *    or "/foo/child". A query string or fragment MAY follow and is
@@ -586,20 +607,90 @@ class Seonix_Fix_Broken_Link implements Seonix_Fix_Method {
 	 * @param string $new     Replacement URL (or path).
 	 * @param string $subject Post content to rewrite.
 	 * @param int    $count   OUT: number of replacements made.
+	 * @param bool   $escape  Write "&" the way the place of each match needs it.
 	 * @return string The rewritten content ($subject untouched on regex failure).
 	 */
-	private function replace_url_bounded( string $old, string $new, string $subject, int &$count ): string {
+	private function replace_url_bounded( string $old, string $new, string $subject, int &$count, bool $escape = false ): string {
 		$count   = 0;
-		$pattern = '#(?<![A-Za-z0-9_.\-])' . preg_quote( $old, '#' ) . '(?![A-Za-z0-9_.\-/])#';
+		$escape  = $escape && false !== strpos( $new, '&' );
+		$pattern = '#(?<![A-Za-z0-9_.\\\\\-])' . preg_quote( $old, '#' ) . '(?![A-Za-z0-9_.\-/])#';
 		$result  = preg_replace_callback(
 			$pattern,
-			static function () use ( $new, &$count ) {
+			static function ( $m ) use ( $new, $subject, $escape, &$count ) {
 				$count++;
-				return $new;
+				return $escape ? self::escape_for_place( $new, $subject, (int) $m[0][1] ) : $new;
 			},
-			$subject
+			$subject,
+			-1,
+			$ignored,
+			PREG_OFFSET_CAPTURE
 		);
 		return is_string( $result ) ? $result : $subject;
+	}
+
+	/**
+	 * The replacement URL as it may be written into a page: http(s) with a host,
+	 * or a path on this site, run through esc_url_raw(). Without quotes, angle
+	 * brackets, backslashes and spaces the value can never leave the attribute
+	 * it is written into. Returns '' for anything else.
+	 *
+	 * @param mixed $url Raw value from the request.
+	 */
+	private static function clean_url( $url ): string {
+		// Refused, not repaired: a URL with these characters is not one the
+		// backend found on the site.
+		if ( ! is_string( $url ) || ! preg_match( '#^(?:https?://[^/?\#]|/(?!/))[^\s"<>\\\\`\x00-\x1f\x7f]*$#i', $url ) ) {
+			return '';
+		}
+		// esc_url_raw() leaves an apostrophe alone, and post content may use it
+		// as the quote character.
+		return str_replace( "'", '%27', esc_url_raw( $url, array( 'http', 'https' ) ) );
+	}
+
+	/**
+	 * old_url is searched for literally, so a broken address must stay as it is
+	 * on the page. It only may not hold what could close an attribute or a tag,
+	 * because a rollback writes it back.
+	 *
+	 * @param mixed $url Raw value from the request or the history.
+	 */
+	private static function is_plain_url_text( $url ): bool {
+		return is_string( $url ) && ! preg_match( '/["\'<>\\\\`\x00-\x1f\x7f]/', $url );
+	}
+
+	/**
+	 * "&" as the surrounding markup writes it: \u0026 in block-comment JSON,
+	 * as is inside a script or style, &amp; everywhere else.
+	 */
+	private static function escape_for_place( string $url, string $content, int $offset ): string {
+		$before = substr( $content, 0, $offset );
+		$inside = static function ( string $open, string $close ) use ( $before ): bool {
+			$start = strripos( $before, $open );
+			return false !== $start && false === stripos( $before, $close, $start );
+		};
+		if ( $inside( '<!--', '-->' ) ) {
+			return str_replace( '&', '\u0026', $url );
+		}
+		if ( $inside( '<script', '</script' ) || $inside( '<style', '</style' ) ) {
+			return $url;
+		}
+		return str_replace( '&', '&amp;', $url );
+	}
+
+	/**
+	 * Every form an apply may have written new_url in. Plugin versions up to
+	 * 2.20.1 wrote the value exactly as received.
+	 *
+	 * @return string[]
+	 */
+	private static function written_forms( string $new_url ): array {
+		$clean = self::clean_url( $new_url );
+		return array_values( array_unique( array_filter( array(
+			$clean,
+			str_replace( '&', '&amp;', $clean ),
+			str_replace( '&', '\u0026', $clean ),
+			$new_url,
+		), 'strlen' ) ) );
 	}
 
 	/**

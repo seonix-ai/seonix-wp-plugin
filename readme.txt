@@ -4,7 +4,7 @@ Tags: seo, ai-search, llms-txt, indexnow, aeo
 Requires at least: 6.2
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 2.20.1
+Stable tag: 2.20.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -161,6 +161,16 @@ Go to `Seonix > Settings` and click "Regenerate Key". The previous key becomes i
 3. Built-in llms.txt and IndexNow — AI-search discovery and instant search-engine pings that work without a Seonix account.
 
 == Changelog ==
+
+= 2.20.2 =
+* Fixed: "Fix it for me" now changes only what it says. Replacing a broken link, adding an image alt text or fixing insecure addresses used to save the whole page through WordPress' content filter, which could remove maps, forms, scripts and other embeds from it. Everything else on the page now stays exactly as it was, in page revisions too, and undoing a fix brings the page back unchanged.
+* Fixed: re-publishing an article from Seonix keeps the embeds that are already on the page. New scripts, forms and frames in the incoming text are still removed.
+* Fixed: updating a WooCommerce product text no longer runs its other texts through the content filter.
+* Fixed: undoing a link fix no longer touches a page that the fix did not change.
+* Security: link fixes accept only plain web addresses and write them escaped; image alt texts are saved as plain text.
+* Security: Seonix can update only content of public types, and the page check answers only for pages that visitors can open.
+* Security: requests to Seonix no longer follow redirects, so the site key cannot reach another host.
+* Security: /llms.txt tells browsers not to guess its content type.
 
 = 2.20.1 =
 * Fixed: the images inside Seonix articles now load lazily. WordPress leaves the first three images of a page out of lazy loading, so the pictures of a normal article were all loaded at once. The cover keeps its high priority, and articles that are already published are covered too.

@@ -63,6 +63,12 @@ class Seonix_REST_API {
 	private const LEGACY_NAMESPACE = 'content-engine/v1';
 
 	/**
+	 * Post statuses the publish route may update. Anything else (inherit,
+	 * auto-draft, order and form statuses of other plugins) is not an article.
+	 */
+	private const MANAGED_STATUSES = array( 'publish', 'draft', 'pending', 'private', 'future', 'trash' );
+
+	/**
 	 * Allowed MIME types for featured image detection.
 	 */
 	private const ALLOWED_IMAGE_MIMES = array(
@@ -411,8 +417,7 @@ class Seonix_REST_API {
 			return $rl;
 		}
 
-		$title   = sanitize_text_field( $request->get_param( 'title' ) );
-		$content = wp_kses_post( $request->get_param( 'content' ) );
+		$title = sanitize_text_field( $request->get_param( 'title' ) );
 
 		if ( empty( $title ) ) {
 			return new WP_Error(
@@ -501,28 +506,12 @@ class Seonix_REST_API {
 			$author_id = null; // WordPress will use current default.
 		}
 
-		// Prepare post data.
-		// Convert HTML to Gutenberg blocks.
-		$content = $this->html_to_blocks( $content );
-
-		// Prepend the key-takeaways callout block above the body. Built as a
-		// single wp:html block so themes render it inside `the_content` and
-		// pick up the bundled stylesheet automatically. The block lives ABOVE
-		// the article body — the AI is instructed not to write a takeaways
-		// section inside the body, so the post gets one block, not two.
-		if ( ! empty( $key_takeaways ) ) {
-			$takeaways_block = $this->build_takeaways_block( $key_takeaways, $key_takeaways_title, $brand_accent );
-			if ( '' !== $takeaways_block ) {
-				$content = $takeaways_block . "\n\n" . $content;
-			}
-		}
-
+		// Prepare post data. The body is added once the update target is known.
 		$post_data = array(
-			'post_type'    => 'post',
-			'post_title'   => $title,
-			'post_content' => $content,
-			'post_status'  => $status,
-			'meta_input'   => $meta_input,
+			'post_type'   => 'post',
+			'post_title'  => $title,
+			'post_status' => $status,
+			'meta_input'  => $meta_input,
 		);
 
 		// Post type the write lands in: 'post' on create (and on the
@@ -541,11 +530,21 @@ class Seonix_REST_API {
 			// tell apart from a real write failure. Answer a clean 404
 			// instead: the backend maps it to its post-not-found path and
 			// re-publishes the article as a fresh post.
-			if ( ! get_post( $wp_post_id ) ) {
+			$target = get_post( $wp_post_id );
+			if ( ! $target ) {
 				return new WP_Error(
 					'post_not_found',
 					sprintf( 'Post %d no longer exists on this site.', $wp_post_id ),
 					array( 'status' => 404 )
+				);
+			}
+			// Not a 404: the backend answers that one by publishing the article
+			// as a new post.
+			if ( ! $this->is_publish_target( $target ) ) {
+				return new WP_Error(
+					'post_not_editable',
+					sprintf( 'Post %d is not a page Seonix can publish to.', $wp_post_id ),
+					array( 'status' => 422 )
 				);
 			}
 			$post_data['ID'] = $wp_post_id;
@@ -565,7 +564,7 @@ class Seonix_REST_API {
 			// the create into an update.
 			$existing = get_posts( array(
 				'post_type'      => 'post',
-				'post_status'    => array( 'publish', 'draft', 'pending', 'private', 'future', 'trash' ),
+				'post_status'    => self::MANAGED_STATUSES,
 				'posts_per_page' => 1,
 				'fields'         => 'ids',
 				'no_found_rows'  => true,
@@ -583,6 +582,31 @@ class Seonix_REST_API {
 				$post_data['ID'] = (int) $existing[0];
 			}
 		}
+
+		// Body: filtered as outside content, then converted to Gutenberg blocks.
+		// On an update the embeds the post already has (a map, a form, a script
+		// of the site owner) are kept: a republish sends the imported body back
+		// and used to delete them.
+		$content     = (string) $request->get_param( 'content' );
+		$held_embeds = array();
+		$stored_post = ! empty( $post_data['ID'] ) ? get_post( $post_data['ID'] ) : null;
+		if ( $stored_post instanceof WP_Post ) {
+			$content = Seonix_Content_Write::hold_stored_embeds( $content, (string) $stored_post->post_content, $held_embeds );
+		}
+		$content = $this->html_to_blocks( wp_kses_post( $content ) );
+
+		// Prepend the key-takeaways callout block above the body. Built as a
+		// single wp:html block so themes render it inside `the_content` and
+		// pick up the bundled stylesheet automatically. The block lives ABOVE
+		// the article body — the AI is instructed not to write a takeaways
+		// section inside the body, so the post gets one block, not two.
+		if ( ! empty( $key_takeaways ) ) {
+			$takeaways_block = $this->build_takeaways_block( $key_takeaways, $key_takeaways_title, $brand_accent );
+			if ( '' !== $takeaways_block ) {
+				$content = $takeaways_block . "\n\n" . $content;
+			}
+		}
+		$post_data['post_content'] = $content;
 
 		if ( $author_id ) {
 			$post_data['post_author'] = $author_id;
@@ -645,9 +669,10 @@ class Seonix_REST_API {
 		$preserve_modified = ! empty( $post_data['ID'] )
 			&& rest_sanitize_boolean( $request->get_param( 'preserve_modified' ) );
 		if ( $preserve_modified ) {
-			$post_id = Seonix_Content_Write::update_preserving_modified( wp_slash( $post_data ), true );
+			$post_id = Seonix_Content_Write::update_preserving_modified( wp_slash( $post_data ), true, $held_embeds );
 		} elseif ( ! empty( $post_data['ID'] ) ) {
-			// Updates MUST go through wp_update_post(), never raw
+			// Updates MUST go through wp_update_post() (Content_Write::update()
+			// wraps it), never raw
 			// wp_insert_post(): wp_update_post() merges the stored row first,
 			// while raw wp_insert_post() treats every field absent from
 			// $post_data as a new-post default — and post_date's default is
@@ -656,7 +681,7 @@ class Seonix_REST_API {
 			// republish: on virus.nl the 2026-08-13 internal-links wave
 			// re-dated 12 July articles to the same day, erasing their age
 			// for search engines.
-			$post_id = wp_update_post( wp_slash( $post_data ), true );
+			$post_id = Seonix_Content_Write::update( wp_slash( $post_data ), true, $held_embeds );
 		} else {
 			$post_id = wp_insert_post( wp_slash( $post_data ), true );
 		}
@@ -2063,7 +2088,10 @@ class Seonix_REST_API {
 			// audits flag (virus.nl audit v3, P1-9) — the src rewrite is
 			// publish housekeeping, not an editorial update, so the modified
 			// date must stay equal to the publish date.
-			$result = Seonix_Content_Write::update_preserving_modified(
+			//
+			// update_stored_content: the body was just read from the post, so the
+			// embeds in it must survive this second save as well.
+			$result = Seonix_Content_Write::update_stored_content(
 				wp_slash(
 					array(
 						'ID'           => $post_id,
@@ -2716,6 +2744,22 @@ class Seonix_REST_API {
 			. $list_block
 			. "</div>\n"
 			. "<!-- /wp:group -->";
+	}
+
+	/**
+	 * May the publish route overwrite this post?
+	 *
+	 * The backend updates articles it created, imported posts and pages, all of
+	 * a type visitors can open. Menus, templates, reusable blocks, revisions,
+	 * attachments and internal records of other plugins are not its business.
+	 *
+	 * @param WP_Post $post Update target.
+	 * @return bool
+	 */
+	private function is_publish_target( $post ) {
+		return 'attachment' !== $post->post_type
+			&& is_post_type_viewable( $post->post_type )
+			&& in_array( $post->post_status, self::MANAGED_STATUSES, true );
 	}
 
 	/**

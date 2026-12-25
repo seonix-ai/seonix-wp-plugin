@@ -8,7 +8,7 @@
  */
 
 if ( ! class_exists( 'WP_REST_Request' ) ) {
-    class WP_REST_Request {
+    class WP_REST_Request implements ArrayAccess {
         private array $params;
         private array $headers;
 
@@ -27,6 +27,24 @@ if ( ! class_exists( 'WP_REST_Request' ) ) {
 
         public function get_header( string $name ) {
             return $this->headers[ strtolower( $name ) ] ?? '';
+        }
+
+        // The real class reads $request['id'] like get_param( 'id' ).
+        public function offsetExists( $offset ): bool {
+            return isset( $this->params[ $offset ] );
+        }
+
+        #[\ReturnTypeWillChange]
+        public function offsetGet( $offset ) {
+            return $this->get_param( $offset );
+        }
+
+        public function offsetSet( $offset, $value ): void {
+            $this->params[ $offset ] = $value;
+        }
+
+        public function offsetUnset( $offset ): void {
+            unset( $this->params[ $offset ] );
         }
     }
 }
@@ -99,6 +117,8 @@ if ( ! class_exists( 'WP_Post' ) ) {
         public string $post_status = 'publish';
         public string $post_content = '';
         public string $post_excerpt = '';
+        public string $post_content_filtered = '';
+        public string $post_password = '';
         public string $post_modified = '';
         public string $post_modified_gmt = '';
         // Needed by the redirect watcher, which decides from the type whether a

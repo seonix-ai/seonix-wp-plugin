@@ -35,6 +35,8 @@ final class ImageAltTest extends TestCase {
 		Monkey\setUp();
 		$this->history = Mockery::mock( Seonix_SEO_Fix_History::class );
 		$this->method  = new Seonix_Fix_Image_Alt( $this->history );
+
+		Functions\when( 'sanitize_text_field' )->alias( static fn ( $v ) => trim( strip_tags( (string) $v ) ) );
 	}
 
 	protected function tearDown(): void {
@@ -243,5 +245,43 @@ final class ImageAltTest extends TestCase {
 
 		$this->assertIsArray( $r );
 		$this->assertSame( 0, $r['reverted_posts'] );
+	}
+
+	public function test_alt_text_is_stored_as_plain_text(): void {
+		Functions\when( 'get_post_meta' )->justReturn( '' );
+		Functions\expect( 'update_post_meta' )
+			->once()
+			->with( self::ATT_ID, '_wp_attachment_image_alt', 'Team' )
+			->andReturn( true );
+
+		$r = $this->method->apply( array( 'post_id' => self::ATT_ID, 'suggested_value' => '<img src=x onerror=alert(1)>Team' ) );
+
+		$this->assertSame( 'Team', $r['after']['value'], 'the stale guard of the rollback compares with what was stored' );
+	}
+
+	/**
+	 * The page is saved without the kses filters, so an alt text must not be able
+	 * to end the block comment it is written into.
+	 */
+	public function test_alt_text_cannot_leave_the_block_comment(): void {
+		$rewrite = new \ReflectionMethod( $this->method, 'rewrite_alt_in_html' );
+		$revert  = new \ReflectionMethod( $this->method, 'revert_alt_in_html' );
+		$rewrite->setAccessible( true );
+		$revert->setAccessible( true );
+		$html = '<!-- wp:x/gallery {"items":[{"url":"' . self::IMG . '","alt":""}]} /-->';
+		$alt  = 'A --> B & "C"';
+
+		$count = 0;
+		$out   = $rewrite->invokeArgs( $this->method, array( $html, self::IMG, $alt, &$count ) );
+
+		$this->assertSame( 1, $count );
+		$this->assertSame( 1, substr_count( $out, '-->' ) );
+		preg_match( '/\{.*\}/', $out, $json );
+		$this->assertSame( $alt, json_decode( $json[0], true )['items'][0]['alt'] );
+		$this->assertSame( $html, $revert->invokeArgs( $this->method, array( $out, self::IMG, $alt, &$count ) ) );
+
+		// A value written by plugin 2.20.1 and older can still be taken back.
+		$old = str_replace( '"alt":""', '"alt":"A \"C\" & B"', $html );
+		$this->assertSame( $html, $revert->invokeArgs( $this->method, array( $old, self::IMG, 'A "C" & B', &$count ) ) );
 	}
 }

@@ -72,7 +72,7 @@ class Seonix_Fix_Image_Alt extends Seonix_Fix_Single_Meta {
 			return $post_id;
 		}
 		$image_url = isset( $params['image_url'] ) ? (string) $params['image_url'] : '';
-		$suggested = isset( $params['suggested_value'] ) ? (string) $params['suggested_value'] : '';
+		$suggested = isset( $params['suggested_value'] ) ? $this->clean_value( (string) $params['suggested_value'] ) : '';
 
 		// Step 1: write attachment meta. This is the WP "default" alt for new
 		// blocks that reference this attachment going forward.
@@ -145,9 +145,14 @@ class Seonix_Fix_Image_Alt extends Seonix_Fix_Single_Meta {
 					continue;
 				}
 				$count       = 0;
-				$new_content = $this->revert_alt_in_html( (string) $post->post_content, $image_url, $alt, $count );
+				$new_content = (string) $post->post_content;
+				// Older plugin versions wrote the value as received.
+				foreach ( array_unique( array( $this->clean_value( $alt ), $alt ) ) as $written ) {
+					$new_content = $this->revert_alt_in_html( $new_content, $image_url, $written, $reverted_here );
+					$count      += $reverted_here;
+				}
 				if ( $count > 0 && $new_content !== $post->post_content ) {
-					$ok = Seonix_Content_Write::update_preserving_modified( array(
+					$ok = Seonix_Content_Write::update_stored_content( array(
 						'ID'           => (int) $post_id,
 						// wp_slash: content is DB-read; wp_update_post() unslashes.
 						'post_content' => wp_slash( $new_content ),
@@ -204,7 +209,7 @@ class Seonix_Fix_Image_Alt extends Seonix_Fix_Single_Meta {
 				// Preserve post_modified: an alt-attribute repair is invisible to
 				// readers; stamping "Updated today" on up to 200 posts per image
 				// is manufactured freshness (see Seonix_Content_Write).
-				$ok = Seonix_Content_Write::update_preserving_modified( array(
+				$ok = Seonix_Content_Write::update_stored_content( array(
 					'ID'           => (int) $row->ID,
 					// wp_slash: $new_content is the DB-read post_content with alt
 					// attributes rewritten; wp_update_post() unslashes its input,
@@ -247,7 +252,7 @@ class Seonix_Fix_Image_Alt extends Seonix_Fix_Single_Meta {
 		$tag_pattern = '~(<img\b[^>]*?(?:src|data-src)=["\'][^"\']*' . $base . '[^"\']*["\'][^>]*?\balt=)(["\'])(\2)~i';
 		$html = preg_replace_callback( $tag_pattern, function ( $m ) use ( $alt_escaped_html, &$count ) {
 			$count++;
-			return $m[1] . '"' . $alt_escaped_html . '"';
+			return $m[1] . $m[2] . $alt_escaped_html . $m[2];
 		}, $html );
 		if ( ! is_string( $html ) ) {
 			return '';
@@ -260,9 +265,8 @@ class Seonix_Fix_Image_Alt extends Seonix_Fix_Single_Meta {
 		// [^{}]*? regex over the enclosing braces never matches. Instead we
 		// walk every "alt":"" occurrence and check a window around it for the
 		// matching basename URL — same outcome, no nested-brace headaches.
-		$alt_json_inner = trim( (string) wp_json_encode( $alt, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES ), '"' );
-		$replacement    = '"alt":"' . $alt_json_inner . '"';
-		$base_re        = '~' . $base . '~i';
+		$replacement = '"alt":"' . $this->block_json_string( $alt ) . '"';
+		$base_re     = '~' . $base . '~i';
 
 		$html = $this->rewrite_block_json_alt( $html, $base_re, $replacement, $count );
 
@@ -282,27 +286,39 @@ class Seonix_Fix_Image_Alt extends Seonix_Fix_Single_Meta {
 			return $html;
 		}
 
-		// Pass 1: <img> tags whose alt is exactly our value → back to alt="".
+		// Pass 1: <img> tags whose alt is exactly our value → back to empty.
 		$alt_escaped_html = htmlspecialchars( $alt, ENT_QUOTES, 'UTF-8' );
 		$alt_q            = preg_quote( $alt_escaped_html, '~' );
-		$tag_pattern      = '~(<img\b[^>]*?(?:src|data-src)=["\'][^"\']*' . $base . '[^"\']*["\'][^>]*?\balt=)"' . $alt_q . '"~i';
+		$tag_pattern      = '~(<img\b[^>]*?(?:src|data-src)=["\'][^"\']*' . $base . '[^"\']*["\'][^>]*?\balt=)(["\'])' . $alt_q . '\2~i';
 		$html             = preg_replace_callback( $tag_pattern, function ( $m ) use ( &$count ) {
 			$count++;
-			return $m[1] . '""';
+			return $m[1] . $m[2] . $m[2];
 		}, $html );
 		if ( ! is_string( $html ) ) {
 			return '';
 		}
 
 		// Pass 2: block-JSON "alt":"<our value>" → "alt":"" within objects that
-		// reference this image.
-		$alt_json_inner = trim( (string) wp_json_encode( $alt, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES ), '"' );
-		$needle         = '"alt":"' . $alt_json_inner . '"';
-		$base_re        = '~' . $base . '~i';
-
-		$html = $this->walk_block_json_alt( $html, $needle, '"alt":""', $base_re, $count );
+		// reference this image. Plugin versions up to 2.20.1 wrote the plain JSON
+		// form.
+		$legacy  = trim( (string) wp_json_encode( $alt, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES ), '"' );
+		$base_re = '~' . $base . '~i';
+		foreach ( array_unique( array( $this->block_json_string( $alt ), $legacy ) ) as $value ) {
+			$html = $this->walk_block_json_alt( $html, '"alt":"' . $value . '"', '"alt":""', $base_re, $count );
+		}
 
 		return $html;
+	}
+
+	/**
+	 * Encode a text for a string inside block-comment JSON, with angle brackets,
+	 * ampersands and "--" as \uXXXX like the block editor does. The content is
+	 * saved without the kses filters, so a "-->" in the text must not be able to
+	 * end the comment.
+	 */
+	private function block_json_string( string $text ): string {
+		$json = (string) wp_json_encode( $text, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_HEX_TAG | JSON_HEX_AMP );
+		return str_replace( '--', '\u002d\u002d', substr( $json, 1, -1 ) );
 	}
 
 	/**

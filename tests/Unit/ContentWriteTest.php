@@ -135,7 +135,14 @@ final class ContentWriteTest extends TestCase {
 		Functions\when( 'get_post' )->justReturn(
 			$this->makeWpPost( '0000-00-00 00:00:00', '0000-00-00 00:00:00' )
 		);
-		Functions\expect( 'add_filter' )->never();
+		$captured_cb = null;
+		Functions\when( 'add_filter' )->alias(
+			static function ( $hook, $cb ) use ( &$captured_cb ) {
+				$captured_cb = $cb;
+				return true;
+			}
+		);
+		Functions\when( 'remove_filter' )->justReturn( true );
 		Functions\when( 'wp_update_post' )->alias(
 			static fn ( $postarr, $wp_error = false ) => (int) $postarr['ID']
 		);
@@ -143,5 +150,8 @@ final class ContentWriteTest extends TestCase {
 		$result = \Seonix_Content_Write::update_preserving_modified( array( 'ID' => 7, 'post_content' => 'x' ) );
 
 		$this->assertSame( 7, $result );
+		// Nothing to pin: the date WordPress computed goes through.
+		$data = call_user_func( $captured_cb, array( 'post_modified' => '2026-07-30 11:11:11' ), array( 'ID' => 7 ) );
+		$this->assertSame( '2026-07-30 11:11:11', $data['post_modified'] );
 	}
 }

@@ -414,4 +414,12 @@ final class LLMTxtTest extends TestCase {
 		$this->assertLessThanOrEqual( 300, mb_strlen( $desc ) );
 		$this->assertMatchesRegularExpression( '/[.!?]$/u', $desc, 'description must end at a sentence boundary, not mid-word with …' );
 	}
+
+	public function test_answer_tells_browsers_not_to_guess_the_type(): void {
+		$headers = \Seonix_LLMTxt::response_headers( '"abc"' );
+
+		$this->assertContains( 'Content-Type: text/markdown; charset=utf-8', $headers );
+		$this->assertContains( 'X-Content-Type-Options: nosniff', $headers );
+		$this->assertContains( 'ETag: "abc"', $headers );
+	}
 }

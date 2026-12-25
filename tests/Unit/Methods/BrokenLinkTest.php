@@ -25,6 +25,10 @@ final class BrokenLinkTest extends TestCase {
         // home_url drives the relative-vs-absolute variant logic; default it
         // to example.com so each test can override per-case.
         Functions\when( 'home_url' )->justReturn( 'https://example.com' );
+        // The character filter of the real function.
+        Functions\when( 'esc_url_raw' )->alias(
+            static fn ( $url ) => preg_replace( '|[^a-z0-9-~+_.?#=!&;,/:%@$\|*\'()\[\]\x80-\xff]|i', '', (string) $url )
+        );
 
         // apply()/dry_run() ask the builder detector whether a post is builder-
         // owned before writing; default every post to "not a builder" so these
@@ -510,5 +514,117 @@ final class BrokenLinkTest extends TestCase {
         $this->history->shouldReceive( 'get' )->with( 99 )->andReturn( null );
         $r = $this->method->rollback( 99 );
         $this->assertInstanceOf( WP_Error::class, $r );
+    }
+
+    /**
+     * @dataProvider unsafe_new_urls
+     */
+    public function test_validate_rejects_a_new_url_that_is_not_a_plain_address( $new_url ): void {
+        $r = $this->method->validate_params( array( 'post_id' => 5, 'old_url' => '/old', 'new_url' => $new_url ) );
+
+        $this->assertInstanceOf( WP_Error::class, $r );
+        $this->assertSame( 'invalid_new_url', $r->get_error_code() );
+    }
+
+    public function unsafe_new_urls(): array {
+        return array(
+            'script scheme'      => array( 'javascript:alert(1)' ),
+            'data scheme'        => array( 'data:text/html,x' ),
+            'attribute breakout' => array( 'https://example.com/"onmouseover="alert(1)' ),
+            'tag'                => array( 'https://example.com/"><script>alert(1)</script>' ),
+            'space'              => array( 'https://example.com/a onclick=x' ),
+            'backslash'          => array( 'https://example.com/a\\' ),
+            'line break'         => array( "https://example.com/a\nb" ),
+            'other host path'    => array( '//evil.test/x' ),
+            'no host'            => array( 'https:///x' ),
+            'bare word'          => array( 'new-page' ),
+            'not a string'       => array( array( 'https://example.com/' ) ),
+        );
+    }
+
+    /**
+     * old_url is written back by a rollback, so it must not be able to carry
+     * markup either.
+     */
+    public function test_validate_rejects_an_old_url_that_could_carry_markup(): void {
+        foreach ( array( '/x"onclick="y', "/x';alert(1);//", '<b>', '/x\\' ) as $old_url ) {
+            $r = $this->method->validate_params( array( 'post_id' => 5, 'old_url' => $old_url, 'new_url' => '/new' ) );
+            $this->assertInstanceOf( WP_Error::class, $r );
+            $this->assertSame( 'invalid_old_url', $r->get_error_code() );
+        }
+        $this->assertTrue( $this->method->validate_params( array( 'post_id' => 5, 'old_url' => 'http://exa mple.com/ä?a=1&b=2', 'new_url' => '/new' ) ) );
+    }
+
+    public function test_new_url_is_written_the_way_each_place_needs_it_and_rolled_back(): void {
+        $content = '<!-- wp:button {"url":"https://example.com/old","u2":"https:\/\/example.com\/old","u3":"https:\/\/other.test\/old"} -->'
+            . '<a href="https://example.com/old">x</a><a href=\'https://example.com/old\'>y</a>'
+            . '<!-- /wp:button --><script>go("https://example.com/old")</script>';
+        $post    = (object) array( 'ID' => 5, 'post_content' => $content );
+        Functions\when( 'get_post' )->justReturn( $post );
+        Functions\when( 'wp_update_post' )->alias( static function ( $u ) use ( $post ) {
+            $post->post_content = wp_unslash( $u['post_content'] );
+            return 5;
+        } );
+        $params = array(
+            'post_id' => 5,
+            'old_url' => 'https://example.com/old',
+            'new_url' => "https://example.com/men's?a=1&b=2",
+        );
+
+        $result = $this->method->apply( $params );
+
+        $this->assertSame(
+            '<!-- wp:button {"url":"https://example.com/men%27s?a=1\u0026b=2","u2":"https:\/\/example.com\/men%27s?a=1\u0026b=2","u3":"https:\/\/other.test\/old"} -->'
+            . '<a href="https://example.com/men%27s?a=1&amp;b=2">x</a><a href=\'https://example.com/men%27s?a=1&amp;b=2\'>y</a>'
+            . '<!-- /wp:button --><script>go("https://example.com/men%27s?a=1&b=2")</script>',
+            $post->post_content
+        );
+
+        $this->history->shouldReceive( 'get' )->with( 7 )->andReturn( array(
+            'params'      => $params,
+            'target_id'   => 5,
+            'status'      => 'applied',
+            'after_state' => $result['after'],
+        ) );
+        $this->method->rollback( 7 );
+
+        $this->assertSame( $content, $post->post_content );
+    }
+
+    /**
+     * Links to new_url on a page the fix never wrote are the owner's own; the
+     * rollback used to turn them into the broken address.
+     *
+     * @dataProvider entries_without_a_write
+     */
+    public function test_rollback_leaves_a_page_alone_that_the_fix_did_not_write( array $entry ): void {
+        Functions\when( 'get_post' )->justReturn( (object) array( 'ID' => 5, 'post_content' => '<a href="/new">x</a>' ) );
+        Functions\expect( 'wp_update_post' )->never();
+        $this->history->shouldReceive( 'get' )->with( 7 )->andReturn( $entry + array(
+            'params'    => array( 'old_url' => '/old', 'new_url' => '/new' ),
+            'target_id' => 5,
+        ) );
+
+        $r = $this->method->rollback( 7 );
+
+        $this->assertSame( 0, $r['before']['reverted_posts'] );
+    }
+
+    public function entries_without_a_write(): array {
+        return array(
+            'preview'          => array( array( 'status' => 'dry_run', 'after_state' => array( 'replacements' => 1 ) ) ),
+            'nothing to do'    => array( array( 'status' => 'already_applied', 'after_state' => array( 'mode' => 'rewrite' ) ) ),
+            'only other posts' => array( array( 'status' => 'applied', 'after_state' => array( 'replacements' => 0 ) ) ),
+        );
+    }
+
+    public function test_rollback_refuses_a_history_entry_with_markup_in_old_url(): void {
+        $this->history->shouldReceive( 'get' )->with( 7 )->andReturn( array(
+            'params'    => array( 'old_url' => '"><script>', 'new_url' => '/new' ),
+            'target_id' => 5,
+        ) );
+        Functions\expect( 'wp_update_post' )->never();
+
+        $this->assertInstanceOf( WP_Error::class, $this->method->rollback( 7 ) );
     }
 }

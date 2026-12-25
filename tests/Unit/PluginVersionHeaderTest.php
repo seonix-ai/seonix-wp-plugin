@@ -116,4 +116,20 @@ final class PluginVersionHeaderTest extends TestCase {
 
         $this->assertArrayNotHasKey( 'headers', $args );
     }
+
+    /**
+     * The request carries the site key: WordPress resends the headers to the
+     * host a redirect names.
+     */
+    public function test_seonix_api_calls_do_not_follow_redirects(): void {
+        foreach ( array( 'sync', 'tasks', 'account', 'seo-fix', 'content-event', 'score-content' ) as $route ) {
+            $args = $this->stamp( array( 'redirection' => 5 ), self::ENGINE . '/api/plugin/' . $route );
+            $this->assertSame( 0, $args['redirection'], $route );
+        }
+        $raw = $this->stamp( array( 'redirection' => 5, 'headers' => 'X: 1' ), self::ENGINE . '/api/plugin/sync' );
+        $this->assertSame( 0, $raw['redirection'] );
+
+        $other = $this->stamp( array( 'redirection' => 5 ), 'https://example.org/feed' );
+        $this->assertSame( 5, $other['redirection'], 'requests of other plugins keep their setting' );
+    }
 }

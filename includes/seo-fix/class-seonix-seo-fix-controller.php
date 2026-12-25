@@ -317,14 +317,17 @@ class Seonix_SEO_Fix_Controller {
 	 *
 	 * Returns the bundle a backend AI suggester needs to write a meta_title
 	 * or meta_description for this post: title, content, current SEO meta,
-	 * and focus keyword. Works for any post type the user has on the site
-	 * (post, page, custom service pages …) — unlike /posts/{id} which is
+	 * and focus keyword. Works for any published post visitors can open
+	 * (post, page, product, custom service pages …) — unlike /posts/{id} which is
 	 * scoped to post_type='post' for legacy reasons.
 	 */
 	public function handle_post_snapshot( WP_REST_Request $request ) {
 		$post_id = (int) $request['id'];
 		$post    = get_post( $post_id );
-		if ( ! $post ) {
+		// Published pages only: the backend asks for posts of its own crawl.
+		// Drafts, private and password-protected posts and internal records of
+		// other plugins (orders, form entries) answer like a missing post.
+		if ( ! $post || ! is_post_publicly_viewable( $post ) || ! empty( $post->post_password ) ) {
 			return new WP_Error( 'post_not_found', sprintf( 'Post %d not found.', $post_id ), array( 'status' => 404 ) );
 		}
 

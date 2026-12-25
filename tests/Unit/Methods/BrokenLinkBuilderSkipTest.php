@@ -32,6 +32,7 @@ final class BrokenLinkBuilderSkipTest extends TestCase {
 		$this->method  = new Seonix_Fix_Broken_Link( $this->history );
 
 		Functions\when( 'home_url' )->justReturn( 'https://example.com' );
+		Functions\when( 'esc_url_raw' )->returnArg();
 		Functions\when( 'apply_filters' )->alias( static fn ( $tag, $value = null ) => $value );
 	}
 

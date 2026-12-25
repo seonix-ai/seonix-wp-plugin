@@ -62,6 +62,23 @@ if ( ! defined( 'OBJECT' ) ) {
     define( 'OBJECT', 'OBJECT' );
 }
 
+// WordPress ships these for PHP 7.4 (wp-includes/compat.php); the tests use them.
+if ( ! function_exists( 'str_contains' ) ) {
+    function str_contains( $haystack, $needle ) {
+        return '' === $needle || false !== strpos( $haystack, $needle );
+    }
+}
+if ( ! function_exists( 'str_starts_with' ) ) {
+    function str_starts_with( $haystack, $needle ) {
+        return 0 === strncmp( $haystack, $needle, strlen( $needle ) );
+    }
+}
+if ( ! function_exists( 'str_ends_with' ) ) {
+    function str_ends_with( $haystack, $needle ) {
+        return '' === $needle || substr( $haystack, -strlen( $needle ) ) === $needle;
+    }
+}
+
 // wp_json_encode is just json_encode with sane defaults in production.
 // Defining a global stub here keeps us from pulling in WordPress for unit tests.
 if ( ! function_exists( 'wp_json_encode' ) ) {

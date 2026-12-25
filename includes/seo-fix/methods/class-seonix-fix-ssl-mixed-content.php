@@ -54,7 +54,7 @@ class Seonix_Fix_SSL_Mixed_Content implements Seonix_Fix_Method {
 			return $this->describe_result( $post, $rewritten );
 		}
 
-		$update = Seonix_Content_Write::update_preserving_modified( array(
+		$update = Seonix_Content_Write::update_stored_content( array(
 			'ID'           => (int) $post->ID,
 			// wp_slash: wp_update_post() runs wp_unslash() on the array, so a
 			// value derived from the DB-read post_content must be re-slashed or
@@ -106,7 +106,7 @@ class Seonix_Fix_SSL_Mixed_Content implements Seonix_Fix_Method {
 			);
 		}
 
-		$update = Seonix_Content_Write::update_preserving_modified( array(
+		$update = Seonix_Content_Write::update_stored_content( array(
 			'ID'           => $post_id,
 			// wp_slash: the snapshot holds the unslashed DB content, so restore
 			// it slashed or wp_update_post's internal wp_unslash corrupts it.

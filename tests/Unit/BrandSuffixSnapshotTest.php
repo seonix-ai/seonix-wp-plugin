@@ -140,4 +140,43 @@ final class BrandSuffixSnapshotTest extends TestCase {
         $m->setAccessible( true );
         return $m->invokeArgs( $this->api, $args );
     }
+
+    // ─── handle_post_snapshot ─────────────────────────────────────────────
+
+    /**
+     * @dataProvider posts_visitors_cannot_open
+     */
+    public function test_snapshot_answers_only_for_published_pages( array $post, bool $viewable ): void {
+        Functions\when( 'get_post' )->justReturn( new \WP_Post( $post + array( 'ID' => 8, 'post_content' => 'secret' ) ) );
+        Functions\when( 'is_post_publicly_viewable' )->justReturn( $viewable );
+
+        $response = $this->snapshot( 8 );
+
+        $this->assertInstanceOf( \WP_Error::class, $response );
+        $this->assertSame( 'post_not_found', $response->get_error_code(), 'same answer as for a missing post' );
+    }
+
+    public function posts_visitors_cannot_open(): array {
+        return array(
+            'draft'              => array( array( 'post_status' => 'draft' ), false ),
+            'order'              => array( array( 'post_type' => 'shop_order', 'post_status' => 'wc-processing' ), false ),
+            'password-protected' => array( array( 'post_password' => 'x' ), true ),
+        );
+    }
+
+    public function test_snapshot_still_covers_products_and_service_pages(): void {
+        Functions\when( 'is_post_publicly_viewable' )->justReturn( true );
+        Functions\when( 'get_post_meta' )->justReturn( '' );
+        Functions\when( 'get_bloginfo' )->justReturn( 'Shop' );
+        foreach ( array( 'page', 'product', 'service' ) as $type ) {
+            Functions\when( 'get_post' )->justReturn( new \WP_Post( array( 'ID' => 8, 'post_type' => $type, 'post_content' => 'Body' ) ) );
+
+            $this->assertSame( 'Body', $this->snapshot( 8 )->get_data()['content'] );
+        }
+    }
+
+    private function snapshot( int $id ) {
+        $controller = ( new ReflectionClass( \Seonix_SEO_Fix_Controller::class ) )->newInstanceWithoutConstructor();
+        return $controller->handle_post_snapshot( new \WP_REST_Request( array( 'id' => $id ) ) );
+    }
 }
