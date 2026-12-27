@@ -427,7 +427,8 @@ class Seonix_LLMTxt {
 	 * Placeholder detection: publish-status stubs ("Binnenkort…", "Coming
 	 * soon", an empty shell awaiting content) that should never be offered to
 	 * AI crawlers. A post is a stub when its rendered body is under 40 words
-	 * AND it has no hand-written excerpt. Page-builder pages (content lives
+	 * AND it has no hand-written excerpt. In scripts without spaces between words
+	 * two characters count as a word. Page-builder pages (content lives
 	 * outside post_content) and the front page are exempt — their body length
 	 * says nothing about the rendered page.
 	 *
@@ -450,7 +451,18 @@ class Seonix_LLMTxt {
 			return true;
 		}
 		$words = preg_split( '/\s+/u', $text, -1, PREG_SPLIT_NO_EMPTY );
-		return count( $words ) < 40;
+		return count( $words ) + intdiv( $this->unspaced_chars( $text ), 2 ) < 40;
+	}
+
+	/**
+	 * Number of characters in scripts that put no spaces between words (Chinese,
+	 * Japanese, Thai, Lao, Khmer, Burmese). Korean does use spaces.
+	 *
+	 * @param string $text Plain text.
+	 * @return int
+	 */
+	private function unspaced_chars( $text ) {
+		return (int) preg_match_all( '/[\p{Han}\p{Hiragana}\p{Katakana}\p{Thai}\p{Lao}\p{Khmer}\p{Myanmar}]/u', $text );
 	}
 
 	/**
@@ -590,7 +602,8 @@ class Seonix_LLMTxt {
 		// Accumulate whole sentences up to ~220 chars; always keep at least
 		// one. A first sentence longer than 300 chars falls back to a
 		// word-boundary trim (rare degenerate case: no punctuation at all).
-		$sentences = preg_split( '/(?<=[.!?])\s+/u', $text, -1, PREG_SPLIT_NO_EMPTY );
+		// Chinese and Japanese put no space after a sentence.
+		$sentences = preg_split( '/(?<=[.!?])\s+|(?<=[。！？])(?![」』）”])\s*/u', $text, -1, PREG_SPLIT_NO_EMPTY );
 		if ( empty( $sentences ) ) {
 			return $this->clean_text( wp_trim_words( $text, 30, '…' ) );
 		}
@@ -600,12 +613,17 @@ class Seonix_LLMTxt {
 				$out = $sentence;
 				continue;
 			}
-			if ( mb_strlen( $out . ' ' . $sentence ) > 220 ) {
+			$glue = preg_match( '/[。！？]$/u', $out ) ? '' : ' ';
+			if ( mb_strlen( $out . $glue . $sentence ) > 220 ) {
 				break;
 			}
-			$out .= ' ' . $sentence;
+			$out .= $glue . $sentence;
 		}
 		if ( mb_strlen( $out ) > 300 ) {
+			// Without spaces, 30 "words" can be the whole article.
+			if ( 2 * $this->unspaced_chars( $out ) > mb_strlen( $out ) ) {
+				return trim( mb_substr( $out, 0, 220 ) ) . '…';
+			}
 			return $this->clean_text( wp_trim_words( $out, 30, '…' ) );
 		}
 		return $out;

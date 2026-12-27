@@ -91,6 +91,7 @@ final class ImageAltTest extends TestCase {
 		// Affected post ids are persisted UNDER after_state so rollback can find
 		// them — a top-level key would be dropped by the controller.
 		$this->assertSame( array( 100 => 1 ), $r['after']['post_rewrites'] );
+		$this->assertTrue( $r['after']['exact_image'] );
 	}
 
 	public function test_rollback_reverts_meta_and_surgically_reverts_alt_in_posts(): void {
@@ -283,5 +284,201 @@ final class ImageAltTest extends TestCase {
 		// A value written by plugin 2.20.1 and older can still be taken back.
 		$old = str_replace( '"alt":""', '"alt":"A \"C\" & B"', $html );
 		$this->assertSame( $html, $revert->invokeArgs( $this->method, array( $old, self::IMG, 'A "C" & B', &$count ) ) );
+	}
+
+	private const DIR = 'https://example.com/wp-content/uploads/2026/12/';
+
+	/** The scanner reports an encoded address, the editor stores the letters. */
+	public function test_apply_finds_the_page_of_an_image_with_a_non_latin_name(): void {
+		Functions\when( 'get_post' )->justReturn( null );
+		Functions\when( 'get_post_meta' )->justReturn( '' );
+		Functions\when( 'update_post_meta' )->justReturn( true );
+		Functions\when( 'wp_update_post' )->justReturn( 100 );
+		$row  = (object) array( 'ID' => 100, 'post_content' => '<img src="' . self::DIR . 'кухня.jpg" alt="">' );
+		$wpdb = Mockery::mock();
+		$wpdb->posts = 'wp_posts';
+		$wpdb->shouldReceive( 'esc_like' )->andReturnUsing( fn( $s ) => $s );
+		$wpdb->shouldReceive( 'prepare' )->andReturnUsing( fn( $q, ...$likes ) => $likes );
+		$wpdb->shouldReceive( 'get_results' )->andReturnUsing( static function ( $likes ) use ( $row ) {
+			foreach ( $likes as $like ) {
+				if ( false !== strpos( $row->post_content, trim( $like, '%' ) ) ) {
+					return array( $row );
+				}
+			}
+			return array();
+		} );
+		$GLOBALS['wpdb'] = $wpdb;
+
+		$r = $this->method->apply( array(
+			'post_id'         => self::ATT_ID,
+			'image_url'       => self::DIR . rawurlencode( 'кухня' ) . '.jpg',
+			'suggested_value' => self::ALT,
+		) );
+
+		$this->assertSame( array( 100 => 1 ), $r['after']['post_rewrites'] ?? null );
+	}
+
+	/** @return array{0:string,1:int} The html after the fix and the number of rewrites. */
+	private function rewrite( string $html, string $image_url ): array {
+		$m = new \ReflectionMethod( $this->method, 'rewrite_alt_in_html' );
+		$m->setAccessible( true );
+		$count = 0;
+		$out   = $m->invokeArgs( $this->method, array( $html, $image_url, self::ALT, &$count ) );
+		return array( $out, $count );
+	}
+
+	/**
+	 * A fix used to look for the file name anywhere in the address, so the fix for
+	 * image.jpg also described image-1.jpg, and the one for team.jpg steam.jpg.
+	 *
+	 * @dataProvider other_images
+	 */
+	public function test_other_images_keep_their_empty_alt( string $image, string $other_url ): void {
+		$tag  = '<img src="' . $other_url . '" alt="">';
+		$json = '<!-- wp:x/gallery {"items":[{"id":2,"url":"' . $other_url . '","alt":""}]} /-->';
+
+		$this->assertSame( array( $tag, 0 ), $this->rewrite( $tag, self::DIR . $image ) );
+		$this->assertSame( array( $json, 0 ), $this->rewrite( $json, self::DIR . $image ) );
+	}
+
+	/** @return array<string,array{0:string,1:string}> */
+	public static function other_images(): array {
+		return array(
+			'numbered copy'             => array( 'image.jpg', self::DIR . 'image-1.jpg' ),
+			'size of a numbered copy'   => array( 'image.jpg', self::DIR . 'image-1-300x200.jpg' ),
+			'number with more digits'   => array( 'image-1.jpg', self::DIR . 'image-10.jpg' ),
+			'name ends the same'        => array( 'team.jpg', self::DIR . 'steam.jpg' ),
+			'name starts the same'      => array( 'team.jpg', self::DIR . 'team-berlin.jpg' ),
+			'name is a folder'          => array( 'team.jpg', 'https://example.com/team/office.jpg' ),
+			'name is in the query'      => array( 'team.jpg', self::DIR . 'office.jpg?ref=team.jpg' ),
+			'same name, other month'    => array( 'image.jpg', 'https://example.com/wp-content/uploads/2025/01/image.jpg' ),
+			'same name, other format'   => array( 'image.jpg', self::DIR . 'image.png' ),
+		);
+	}
+
+	/**
+	 * @dataProvider same_image
+	 */
+	public function test_every_variant_of_the_image_gets_the_alt( string $image_url, string $url ): void {
+		list( $tag, $tags ) = $this->rewrite( '<img class="a" src="' . $url . '" alt="" width="9">', $image_url );
+		$this->assertSame( 1, $tags );
+		$this->assertSame( '<img class="a" src="' . $url . '" alt="' . self::ALT . '" width="9">', $tag );
+
+		list( $json, $objects ) = $this->rewrite( '<!-- wp:uagb/image {"url":"' . $url . '","alt":""} /-->', $image_url );
+		$this->assertSame( 1, $objects );
+		$this->assertStringContainsString( '"alt":"' . self::ALT . '"', $json );
+	}
+
+	/** @return array<string,array{0:string,1:string}> */
+	public static function same_image(): array {
+		return array(
+			'the file itself'            => array( self::DIR . 'image.jpg', self::DIR . 'image.jpg' ),
+			'a size'                     => array( self::DIR . 'image.jpg', self::DIR . 'image-300x200.jpg' ),
+			'the original of a size'     => array( self::DIR . 'image-300x200.jpg', self::DIR . 'image.jpg' ),
+			'another size'               => array( self::DIR . 'image-300x200.jpg', self::DIR . 'image-1024x683.jpg' ),
+			'scaled on upload'           => array( self::DIR . 'image.jpg', self::DIR . 'image-scaled.jpg' ),
+			'rotated on upload'          => array( self::DIR . 'image.jpg', self::DIR . 'image-rotated.jpg' ),
+			'edited in the library'      => array( self::DIR . 'image.jpg', self::DIR . 'image-e1766850336123-300x200.jpg' ),
+			'numbered copy, its size'    => array( self::DIR . 'image-1.jpg', self::DIR . 'image-1-300x200.jpg' ),
+			'size of a capital .JPG'     => array( self::DIR . 'IMG_1.JPG', self::DIR . 'IMG_1-300x200.jpg' ),
+			'version in the query'       => array( self::DIR . 'image.jpg', self::DIR . 'image.jpg?ver=2&amp;w=300' ),
+			'relative address'           => array( self::DIR . 'image.jpg', '/wp-content/uploads/2026/12/image.jpg' ),
+			'image CDN'                  => array( self::DIR . 'image.jpg', 'https://i0.wp.com/example.com/wp-content/uploads/2026/12/image.jpg?w=300' ),
+			'encoded vs. plain letters'  => array( self::DIR . '%D0%BA%D1%96%D1%82.jpg', self::DIR . 'кіт.jpg' ),
+		);
+	}
+
+	/** Each fix of a "fix them all" run must leave the other images to their own fix. */
+	public function test_a_run_over_similar_names_gives_each_image_its_own_alt(): void {
+		$m = new \ReflectionMethod( $this->method, 'rewrite_alt_in_html' );
+		$m->setAccessible( true );
+		$html = '';
+		foreach ( array( 'image.jpg', 'image-1.jpg', 'image-2.jpg' ) as $file ) {
+			$html .= '<img src="' . self::DIR . $file . '" alt="">';
+		}
+
+		foreach ( array( 'image.jpg' => 'Kitchen', 'image-1.jpg' => 'Bathroom', 'image-2.jpg' => 'Garden' ) as $file => $alt ) {
+			$count = 0;
+			$html  = $m->invokeArgs( $this->method, array( $html, self::DIR . $file, $alt, &$count ) );
+			$this->assertSame( 1, $count, $file );
+		}
+
+		preg_match_all( '/alt="([^"]*)"/', $html, $alts );
+		$this->assertSame( array( 'Kitchen', 'Bathroom', 'Garden' ), $alts[1] );
+	}
+
+	/** The library object of a gallery item: own url, sizes, and a type icon. */
+	public function test_block_json_follows_the_objects_own_image(): void {
+		$item = static fn ( string $name ) => '{"alt":"","icon":"https://example.com/wp-includes/images/media/default.png","sizes":{"medium":{"url":"' . self::DIR . $name . '-300x200.jpg"}},"url":"' . self::DIR . $name . '.jpg"}';
+		$html = '<!-- wp:uagb/image-gallery {"alt":"","mediaGallery":[' . $item( 'image' ) . ',' . $item( 'image-1' ) . ']} /-->';
+
+		list( $out, $count ) = $this->rewrite( $html, self::DIR . 'image.jpg' );
+
+		$this->assertSame( 1, $count );
+		preg_match( '/\{.*\}/', $out, $json );
+		$attrs = json_decode( $json[0], true );
+		$this->assertSame( self::ALT, $attrs['mediaGallery'][0]['alt'] );
+		$this->assertSame( '', $attrs['mediaGallery'][1]['alt'] );
+		$this->assertSame( '', $attrs['alt'], 'the gallery holds other images too' );
+	}
+
+	/** An object without its own url is recognised by the images inside it. */
+	public function test_block_json_image_known_only_by_its_sizes(): void {
+		$html = '<!-- wp:x/y {"alt":"","sizes":{"thumbnail":{"url":"' . self::DIR . 'image-150x150.jpg"},"full":{"url":"' . self::DIR . 'image.jpg"}}} /-->';
+
+		$this->assertSame( 1, $this->rewrite( $html, self::DIR . 'image.jpg' )[1] );
+		$this->assertSame( 0, $this->rewrite( $html, self::DIR . 'image-1.jpg' )[1] );
+	}
+
+	public function test_only_the_alt_attribute_of_the_tag_changes(): void {
+		list( $out, $count ) = $this->rewrite( "<img data-alt=\"\" alt='' src='" . self::DIR . "image.jpg'>", self::DIR . 'image.jpg' );
+
+		$this->assertSame( 1, $count );
+		$this->assertSame( "<img data-alt=\"\" alt='" . self::ALT . "' src='" . self::DIR . "image.jpg'>", $out );
+		$written = '<img src="' . self::DIR . 'image.jpg" alt="Editor text">';
+		$this->assertSame( array( $written, 0 ), $this->rewrite( $written, self::DIR . 'image.jpg' ) );
+	}
+
+	/** What the rollback leaves of a page where two images carry the same alt text. */
+	private function content_after_rollback( array $after_state ): string {
+		$this->history->shouldReceive( 'get' )->with( 7 )->andReturn( array(
+			'method'       => 'image_alt',
+			'params'       => array( 'image_url' => self::DIR . 'image.jpg', 'suggested_value' => self::ALT ),
+			'target_id'    => self::ATT_ID,
+			'before_state' => array( 'value' => '' ),
+			'after_state'  => $after_state,
+		) );
+		Functions\when( 'get_post_meta' )->justReturn( self::ALT );
+		Functions\when( 'update_post_meta' )->justReturn( true );
+		Functions\when( 'get_post' )->justReturn( (object) array(
+			'ID'           => 100,
+			'post_content' => '<img src="' . self::DIR . 'image.jpg" alt="' . self::ALT . '"><img src="' . self::DIR . 'image-1.jpg" alt="' . self::ALT . '">',
+		) );
+		$written = '';
+		Functions\when( 'wp_update_post' )->alias( static function ( $u ) use ( &$written ) {
+			$written = stripslashes( $u['post_content'] );
+			return 100;
+		} );
+		$this->method->rollback( 7 );
+		return $written;
+	}
+
+	public function test_rollback_leaves_the_same_alt_on_another_image(): void {
+		$after = array( 'value' => self::ALT, 'post_rewrites' => array( '100' => 1 ), 'exact_image' => true );
+
+		$this->assertSame(
+			'<img src="' . self::DIR . 'image.jpg" alt=""><img src="' . self::DIR . 'image-1.jpg" alt="' . self::ALT . '">',
+			$this->content_after_rollback( $after )
+		);
+	}
+
+	/** Plugin 2.20.2 and older wrote the alt to image-1.jpg too; undo takes all of it back. */
+	public function test_rollback_of_an_old_fix_also_clears_the_images_it_hit_by_mistake(): void {
+		$after = array( 'value' => self::ALT, 'post_rewrites' => array( '100' => 2 ) );
+
+		$this->assertSame(
+			'<img src="' . self::DIR . 'image.jpg" alt=""><img src="' . self::DIR . 'image-1.jpg" alt="">',
+			$this->content_after_rollback( $after )
+		);
 	}
 }

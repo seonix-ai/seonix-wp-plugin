@@ -2,7 +2,7 @@
 /**
  * Plugin Name: Seonix SEO
  * Description: AI search visibility out of the box — llms.txt and IndexNow work without an account. Connect Seonix for site audits inside WordPress, AI-written articles, one-click technical fixes, and publishing on autopilot.
- * Version:     2.20.2
+ * Version:     2.20.3
  * Requires at least: 6.2
  * Requires PHP: 7.4
  * Author:      Seonix
@@ -17,7 +17,7 @@ if ( ! defined( 'ABSPATH' ) ) {
 	exit;
 }
 
-define( 'SEONIX_VERSION', '2.20.2' );
+define( 'SEONIX_VERSION', '2.20.3' );
 define( 'SEONIX_FILE', __FILE__ );
 define( 'SEONIX_DIR', plugin_dir_path( __FILE__ ) );
 define( 'SEONIX_URL', plugin_dir_url( __FILE__ ) );
@@ -75,6 +75,7 @@ require_once SEONIX_DIR . 'includes/seo-meta/class-seonix-meta-bridge.php';
 require_once SEONIX_DIR . 'includes/seo-meta/class-seonix-meta-renderer.php';
 require_once SEONIX_DIR . 'includes/seo-meta/class-seonix-meta-watcher.php';
 require_once SEONIX_DIR . 'includes/seo-fix/class-seonix-content-write.php';
+require_once SEONIX_DIR . 'includes/seo-fix/class-seonix-attachment-lookup.php';
 require_once SEONIX_DIR . 'includes/seo-fix/class-seonix-seo-fix-registry.php';
 require_once SEONIX_DIR . 'includes/seo-fix/class-seonix-seo-fix-history.php';
 require_once SEONIX_DIR . 'includes/seo-fix/class-seonix-cache-purger.php';

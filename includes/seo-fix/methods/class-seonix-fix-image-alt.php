@@ -12,7 +12,7 @@
  * Pages typically host multiple images, and the scanner reports the page URL
  * as issue.url with the missing-alt image URLs in details.image_urls. So the
  * fix item carries an image URL, and we resolve it to an attachment id at
- * apply time via attachment_url_to_postid().
+ * apply time via Seonix_Attachment_Lookup.
  */
 
 if ( ! defined( 'ABSPATH' ) ) {
@@ -96,6 +96,8 @@ class Seonix_Fix_Image_Alt extends Seonix_Fix_Single_Meta {
 				// wrote — no page copies needed.
 				$result['after']['post_rewrites']      = $rewrite;
 				$result['after']['post_rewrite_count'] = array_sum( $rewrite );
+				// Tells rollback() that only this image was written to.
+				$result['after']['exact_image'] = true;
 				// We changed real post_content, so this run is 'applied', not
 				// 'already_applied', even if the attachment meta was already set.
 				$result['no_op'] = false;
@@ -117,6 +119,10 @@ class Seonix_Fix_Image_Alt extends Seonix_Fix_Single_Meta {
 	 * set. A post whose alt an editor changed since, or that no longer contains
 	 * the image, is left untouched — we never restore a stored page copy, so
 	 * unrelated edits survive.
+	 *
+	 * Plugin versions up to 2.20.2 also wrote the alt to images with a similar
+	 * file name (image-1.jpg for image.jpg). Undoing such a fix looks for the
+	 * images the same way, so that those get their empty alt back too.
 	 */
 	public function rollback( int $history_id ) {
 		$meta_result = parent::rollback( $history_id );
@@ -133,6 +139,7 @@ class Seonix_Fix_Image_Alt extends Seonix_Fix_Single_Meta {
 		$rewrites = ( is_array( $entry ) && isset( $entry['after_state']['post_rewrites'] ) && is_array( $entry['after_state']['post_rewrites'] ) )
 			? $entry['after_state']['post_rewrites']
 			: array();
+		$exact    = ! empty( $entry['after_state']['exact_image'] );
 
 		if ( '' !== $image_url && '' !== $alt && ! empty( $rewrites ) ) {
 			foreach ( array_keys( $rewrites ) as $raw_id ) {
@@ -148,7 +155,7 @@ class Seonix_Fix_Image_Alt extends Seonix_Fix_Single_Meta {
 				$new_content = (string) $post->post_content;
 				// Older plugin versions wrote the value as received.
 				foreach ( array_unique( array( $this->clean_value( $alt ), $alt ) ) as $written ) {
-					$new_content = $this->revert_alt_in_html( $new_content, $image_url, $written, $reverted_here );
+					$new_content = $this->revert_alt_in_html( $new_content, $image_url, $written, $reverted_here, $exact );
 					$count      += $reverted_here;
 				}
 				if ( $count > 0 && $new_content !== $post->post_content ) {
@@ -191,12 +198,16 @@ class Seonix_Fix_Image_Alt extends Seonix_Fix_Single_Meta {
 			return array();
 		}
 		$like = '%' . $wpdb->esc_like( $path ) . '%';
+		// Names in Cyrillic and the like: the scanner reports them URL-encoded, the
+		// editor stores the letters.
+		$like_decoded = '%' . $wpdb->esc_like( rawurldecode( $path ) ) . '%';
 		// LIKE-on-post_content scan: WP_Query has no efficient analog, and a
 		// one-shot SEO-fix dispatch has no useful caching opportunity.
 		// phpcs:ignore WordPress.DB.DirectDatabaseQuery.DirectQuery,WordPress.DB.DirectDatabaseQuery.NoCaching
 		$rows = $wpdb->get_results( $wpdb->prepare(
-			"SELECT ID, post_content FROM {$wpdb->posts} WHERE post_content LIKE %s AND post_status IN ('publish','draft','pending') LIMIT 200",
-			$like
+			"SELECT ID, post_content FROM {$wpdb->posts} WHERE ( post_content LIKE %s OR post_content LIKE %s ) AND post_status IN ('publish','draft','pending') LIMIT 200",
+			$like,
+			$like_decoded
 		) );
 		if ( empty( $rows ) ) {
 			return array();
@@ -238,39 +249,22 @@ class Seonix_Fix_Image_Alt extends Seonix_Fix_Single_Meta {
 	 *      a reusable wp_block can contain 28 of these.
 	 *
 	 * Tags / objects with non-empty alt are preserved — we never overwrite an
-	 * editor-supplied caption.
+	 * editor-supplied caption — and so are those of any other image, however
+	 * similar its file name is (see is_same_image).
 	 */
 	private function rewrite_alt_in_html( string $html, string $image_url, string $alt, &$count ): string {
-		$count = 0;
-		$base  = preg_quote( $this->basename_no_ext( $image_url ), '~' );
-		if ( '' === $base ) {
-			return $html;
-		}
+		$count    = 0;
+		$is_image = fn ( string $url ): bool => $this->is_same_image( $url, $image_url );
 
-		// Pass 1: <img> tags with empty alt.
-		$alt_escaped_html = htmlspecialchars( $alt, ENT_QUOTES, 'UTF-8' );
-		$tag_pattern = '~(<img\b[^>]*?(?:src|data-src)=["\'][^"\']*' . $base . '[^"\']*["\'][^>]*?\balt=)(["\'])(\2)~i';
-		$html = preg_replace_callback( $tag_pattern, function ( $m ) use ( $alt_escaped_html, &$count ) {
-			$count++;
-			return $m[1] . $m[2] . $alt_escaped_html . $m[2];
-		}, $html );
-		if ( ! is_string( $html ) ) {
-			return '';
-		}
+		$html = $this->replace_tag_alt( $html, '', htmlspecialchars( $alt, ENT_QUOTES, 'UTF-8' ), $is_image, $count );
 
-		// Pass 2: Block-JSON empty-alt instances near our image's basename.
-		//
-		// Spectra/UAGB mediaGallery items wrap a nested "sizes":{thumbnail,
-		// medium, large, full} object before the alt field, so a flat
-		// [^{}]*? regex over the enclosing braces never matches. Instead we
-		// walk every "alt":"" occurrence and check a window around it for the
-		// matching basename URL — same outcome, no nested-brace headaches.
-		$replacement = '"alt":"' . $this->block_json_string( $alt ) . '"';
-		$base_re     = '~' . $base . '~i';
-
-		$html = $this->rewrite_block_json_alt( $html, $base_re, $replacement, $count );
-
-		return $html;
+		return $this->walk_block_json_alt(
+			$html,
+			'"alt":""',
+			'"alt":"' . $this->block_json_string( $alt ) . '"',
+			fn ( string $json ): bool => $this->object_shows_image( $json, $is_image ),
+			$count
+		);
 	}
 
 	/**
@@ -278,36 +272,109 @@ class Seonix_Fix_Image_Alt extends Seonix_Fix_Single_Meta {
 	 * ONLY where it is still exactly the value we set — so a caption an editor
 	 * changed after the fix is never clobbered. Sets $count to the number of
 	 * reverts. Used by rollback().
+	 *
+	 * @param bool $exact False for a fix applied by plugin 2.20.2 or older, which
+	 *                    took any address containing the file name for this image.
 	 */
-	private function revert_alt_in_html( string $html, string $image_url, string $alt, &$count ): string {
+	private function revert_alt_in_html( string $html, string $image_url, string $alt, &$count, bool $exact = true ): string {
 		$count = 0;
-		$base  = preg_quote( $this->basename_no_ext( $image_url ), '~' );
-		if ( '' === $base || '' === $alt ) {
+		$base  = $this->basename_no_ext( $image_url );
+		if ( '' === $alt || '' === $base ) {
 			return $html;
 		}
 
-		// Pass 1: <img> tags whose alt is exactly our value → back to empty.
-		$alt_escaped_html = htmlspecialchars( $alt, ENT_QUOTES, 'UTF-8' );
-		$alt_q            = preg_quote( $alt_escaped_html, '~' );
-		$tag_pattern      = '~(<img\b[^>]*?(?:src|data-src)=["\'][^"\']*' . $base . '[^"\']*["\'][^>]*?\balt=)(["\'])' . $alt_q . '\2~i';
-		$html             = preg_replace_callback( $tag_pattern, function ( $m ) use ( &$count ) {
-			$count++;
-			return $m[1] . $m[2] . $m[2];
-		}, $html );
-		if ( ! is_string( $html ) ) {
-			return '';
+		if ( $exact ) {
+			$is_image = fn ( string $url ): bool => $this->is_same_image( $url, $image_url );
+			$is_ours  = fn ( string $json ): bool => $this->object_shows_image( $json, $is_image );
+		} else {
+			$is_image = static fn ( string $text ): bool => false !== stripos( $text, $base );
+			$is_ours  = $is_image;
 		}
 
-		// Pass 2: block-JSON "alt":"<our value>" → "alt":"" within objects that
-		// reference this image. Plugin versions up to 2.20.1 wrote the plain JSON
-		// form.
-		$legacy  = trim( (string) wp_json_encode( $alt, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES ), '"' );
-		$base_re = '~' . $base . '~i';
+		$html = $this->replace_tag_alt( $html, htmlspecialchars( $alt, ENT_QUOTES, 'UTF-8' ), '', $is_image, $count );
+
+		// Plugin versions up to 2.20.1 wrote the plain JSON form.
+		$legacy = trim( (string) wp_json_encode( $alt, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES ), '"' );
 		foreach ( array_unique( array( $this->block_json_string( $alt ), $legacy ) ) as $value ) {
-			$html = $this->walk_block_json_alt( $html, '"alt":"' . $value . '"', '"alt":""', $base_re, $count );
+			$html = $this->walk_block_json_alt( $html, '"alt":"' . $value . '"', '"alt":""', $is_ours, $count );
 		}
 
 		return $html;
+	}
+
+	/**
+	 * Swap the alt text of every <img> that shows the image, where the alt is
+	 * exactly $from. Both texts come escaped for HTML; the quotes stay as they
+	 * are, and so does the rest of the tag.
+	 *
+	 * @param callable $is_image Takes an address, tells whether it is the image.
+	 */
+	private function replace_tag_alt( string $html, string $from, string $to, callable $is_image, int &$count ): string {
+		$alt_pattern = '~(?<![\w-])((?i:alt)=)(["\'])' . preg_quote( $from, '~' ) . '\2~';
+		$replaced    = 0;
+		$out         = preg_replace_callback(
+			'~<img\b[^>]*>~i',
+			static function ( $m ) use ( $alt_pattern, $to, $is_image, &$replaced ) {
+				// Lazy loaders keep the real address in data-src and the like.
+				preg_match_all( '~src=(["\'])(.*?)\1~is', $m[0], $sources );
+				foreach ( $sources[2] as $url ) {
+					if ( $is_image( html_entity_decode( $url, ENT_QUOTES, 'UTF-8' ) ) ) {
+						$tag = preg_replace_callback(
+							$alt_pattern,
+							static fn ( $alt ) => $alt[1] . $alt[2] . $to . $alt[2],
+							$m[0],
+							1,
+							$done
+						);
+						$replaced += (int) $done;
+						return is_string( $tag ) ? $tag : $m[0];
+					}
+				}
+				return $m[0];
+			},
+			$html
+		);
+		if ( ! is_string( $out ) ) {
+			return $html; // PCRE gave up on this content — leave the page alone.
+		}
+		$count += $replaced;
+		return $out;
+	}
+
+	/**
+	 * Whether the alt text of a block-JSON object belongs to the image: its own
+	 * address decides. An object without one (the address sits in a "sizes"
+	 * subtree) belongs to the image when every image inside it is this image; the
+	 * attributes around a whole gallery do not.
+	 *
+	 * @param callable $is_image Takes an address, tells whether it is the image.
+	 */
+	private function object_shows_image( string $json, callable $is_image ): bool {
+		$object = json_decode( $json, true );
+		if ( ! is_array( $object ) ) {
+			return false;
+		}
+		foreach ( array( 'url', 'src' ) as $key ) {
+			if ( isset( $object[ $key ] ) && is_string( $object[ $key ] ) && $this->is_image_file( $object[ $key ] ) ) {
+				return $is_image( $object[ $key ] );
+			}
+		}
+		$found = false;
+		$other = false;
+		array_walk_recursive(
+			$object,
+			function ( $value ) use ( $is_image, &$found, &$other ) {
+				if ( ! is_string( $value ) || ! $this->is_image_file( $value ) ) {
+					return;
+				}
+				if ( $is_image( $value ) ) {
+					$found = true;
+				} else {
+					$other = true;
+				}
+			}
+		);
+		return $found && ! $other;
 	}
 
 	/**
@@ -322,27 +389,18 @@ class Seonix_Fix_Image_Alt extends Seonix_Fix_Single_Meta {
 	}
 
 	/**
-	 * Walk every "alt":"" in the content, find the enclosing {…} object via
-	 * brace-counting, and rewrite if the basename URL appears anywhere inside
-	 * that object (including arbitrarily nested children — which is the case
-	 * for Spectra mediaGallery items where the URL lives in a "sizes" subtree
-	 * sibling to "alt").
+	 * Walk every $needle occurrence, find its enclosing {…} object via
+	 * brace-counting, and swap it for $replacement when that object is about this
+	 * image. Shared by the forward rewrite (needle "alt":"") and the rollback
+	 * revert (needle "alt":"<our value>").
 	 *
 	 * Brace counting handles nesting correctly. JSON strings can technically
 	 * contain literal { and } (they're not escaped) — but block-attribute JSON
 	 * never does, so a simpler counter is fine in practice.
+	 *
+	 * @param callable $is_ours Takes the object's JSON, tells whether to swap.
 	 */
-	private function rewrite_block_json_alt( string $html, string $base_re, string $replacement, int &$count ): string {
-		return $this->walk_block_json_alt( $html, '"alt":""', $replacement, $base_re, $count );
-	}
-
-	/**
-	 * Walk every $needle occurrence, find its enclosing {…} object via
-	 * brace-counting, and swap it for $replacement when that object references
-	 * this image's basename ($base_re). Shared by the forward rewrite (needle
-	 * "alt":"") and the rollback revert (needle "alt":"<our value>").
-	 */
-	private function walk_block_json_alt( string $html, string $needle, string $replacement, string $base_re, int &$count ): string {
+	private function walk_block_json_alt( string $html, string $needle, string $replacement, callable $is_ours, int &$count ): string {
 		$needle_len = strlen( $needle );
 		$out        = '';
 		$cursor     = 0;
@@ -359,15 +417,8 @@ class Seonix_Fix_Image_Alt extends Seonix_Fix_Single_Meta {
 
 			$open  = $this->find_enclosing_object_open( $html, $pos );
 			$close = $open >= 0 ? $this->find_matching_object_close( $html, $open ) : -1;
-			$inside_match = false;
-			if ( $open >= 0 && $close > $pos ) {
-				$slice = substr( $html, $open, $close - $open + 1 );
-				if ( preg_match( $base_re, $slice ) ) {
-					$inside_match = true;
-				}
-			}
 
-			if ( $inside_match ) {
+			if ( $open >= 0 && $close > $pos && $is_ours( substr( $html, $open, $close - $open + 1 ) ) ) {
 				$out .= $replacement;
 				$count++;
 			} else {
@@ -423,6 +474,42 @@ class Seonix_Fix_Image_Alt extends Seonix_Fix_Single_Meta {
 		return is_string( $p ) ? $p : '';
 	}
 
+	/**
+	 * Whether an address found on a page is the image the fix is about: the same
+	 * file in the same folder, in any variant WordPress makes of it. A numbered
+	 * name (image-1.jpg) is always another upload.
+	 *
+	 * Image CDNs put the site's address in front of the path, so only the end of
+	 * the path has to match.
+	 */
+	private function is_same_image( string $url, string $image_url ): bool {
+		$wanted = $this->image_path( $image_url );
+		return '' !== $wanted && substr( $this->image_path( $url ), -strlen( $wanted ) ) === $wanted;
+	}
+
+	/**
+	 * Decoded path of an image without the suffixes WordPress adds to the variants
+	 * of one upload: "-300x200" (sizes), "-scaled", "-rotated" and
+	 * "-e1766850336123" (edited in the media library).
+	 */
+	private function image_path( string $url ): string {
+		// Depending on the locale, parse_url() turns bytes of non-Latin letters into "_".
+		$url  = (string) preg_replace_callback( '~[\x80-\xff]+~', static fn ( $m ) => rawurlencode( $m[0] ), $url );
+		$path = rawurldecode( $this->path_only( $url ) );
+		if ( '' === $path ) {
+			return '';
+		}
+		$path = (string) preg_replace( '~(?:-\d+x\d+|-scaled|-rotated|-e\d{13})+(\.[^./]+)$~', '$1', $path );
+		// Sizes of an old "PHOTO.JPG" were saved as "PHOTO-300x200.jpg".
+		$path = (string) preg_replace_callback( '~\.[^./]+$~', static fn ( $m ) => strtolower( $m[0] ), $path );
+		return '/' . ltrim( $path, '/' );
+	}
+
+	private function is_image_file( string $url ): bool {
+		return 1 === preg_match( '~\.(?:jpe?g|png|gif|webp|avif|svg|bmp|tiff?|ico|hei[cf])$~i', $this->path_only( $url ) );
+	}
+
+	/** File name as plugin 2.20.2 and older searched for it. Only for undoing their fixes. */
 	private function basename_no_ext( string $url ): string {
 		$path = $this->path_only( $url );
 		$base = basename( $path );
@@ -453,30 +540,9 @@ class Seonix_Fix_Image_Alt extends Seonix_Fix_Single_Meta {
 			return new WP_Error( 'missing_target', 'No image_url or post_id provided.', array( 'status' => 400 ) );
 		}
 
-		if ( ! function_exists( 'attachment_url_to_postid' ) ) {
-			return new WP_Error( 'wp_unavailable', 'attachment_url_to_postid is not available.', array( 'status' => 500 ) );
-		}
-
-		// Try in order of strictness — first the URL as given, then a few
-		// normalisation passes. Each normalisation handles a real failure
-		// mode seen in production:
-		//   urldecoded:  filenames with Cyrillic / spaces ("18-мая-2025") arrive
-		//                URL-encoded; WP's DB stores them decoded.
-		//   sized:       <img src> uses scaled variant (-300x200); attachment
-		//                row lives at the original.
-		//   urldecoded + sized: both at once.
-		$candidates = array_unique( array_filter( array(
-			$image_url,
-			urldecode( $image_url ),
-			$this->strip_size_suffix( $image_url ),
-			$this->strip_size_suffix( urldecode( $image_url ) ),
-		) ) );
-
-		foreach ( $candidates as $url ) {
-			$id = (int) attachment_url_to_postid( $url );
-			if ( $id > 0 ) {
-				return $id;
-			}
+		$id = Seonix_Attachment_Lookup::id_by_url( $image_url );
+		if ( $id > 0 ) {
+			return $id;
 		}
 
 		return new WP_Error(
@@ -484,34 +550,5 @@ class Seonix_Fix_Image_Alt extends Seonix_Fix_Single_Meta {
 			sprintf( 'No attachment matches URL: %s', $image_url ),
 			array( 'status' => 404 )
 		);
-	}
-
-	/**
-	 * Strip the "-WIDTHxHEIGHT" suffix WP appends to scaled image URLs so we
-	 * can match the original upload's attachment row. Touches only the path's
-	 * basename — leaves the host and directory untouched.
-	 */
-	private function strip_size_suffix( string $url ): string {
-		$parts = wp_parse_url( $url );
-		if ( empty( $parts['path'] ) ) {
-			return $url;
-		}
-		$path = $parts['path'];
-		$base = basename( $path );
-		$ext  = '';
-		if ( false !== ( $dot = strrpos( $base, '.' ) ) ) {
-			$ext  = substr( $base, $dot );
-			$base = substr( $base, 0, $dot );
-		}
-		$cleaned = preg_replace( '/-\d+x\d+$/', '', $base );
-		if ( $cleaned === $base ) {
-			return $url;
-		}
-		$new_path  = dirname( $path ) . '/' . $cleaned . $ext;
-		$rebuilt   = ( $parts['scheme'] ?? 'https' ) . '://' . ( $parts['host'] ?? '' ) . $new_path;
-		if ( ! empty( $parts['query'] ) ) {
-			$rebuilt .= '?' . $parts['query'];
-		}
-		return $rebuilt;
 	}
 }

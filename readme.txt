@@ -4,7 +4,7 @@ Tags: seo, ai-search, llms-txt, indexnow, aeo
 Requires at least: 6.2
 Tested up to: 7.2
 Requires PHP: 7.4
-Stable tag: 2.20.2
+Stable tag: 2.20.3
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -161,6 +161,12 @@ Go to `Seonix > Settings` and click "Regenerate Key". The previous key becomes i
 3. Built-in llms.txt and IndexNow — AI-search discovery and instant search-engine pings that work without a Seonix account.
 
 == Changelog ==
+
+= 2.20.3 =
+* Fixed: "Fix it for me" for a missing image alt text now changes only that image. An image with a similar file name on the same page (team-1.jpg and steam-1.jpg, or photo-1.jpg and photo-10.jpg) could get the same text.
+* Fixed: the alt text fix now works for photos wider than 2560 pixels, which WordPress stores under a different file name, and for photos that WordPress rotated on upload.
+* Fixed: images with Cyrillic and other non-Latin file names now get the alt text on the page too, not only in the media library.
+* Fixed: /llms.txt no longer leaves out articles in Japanese, Chinese, Thai and other languages written without spaces between words, and their descriptions are cut at the end of a sentence.
 
 = 2.20.2 =
 * Fixed: "Fix it for me" now changes only what it says. Replacing a broken link, adding an image alt text or fixing insecure addresses used to save the whole page through WordPress' content filter, which could remove maps, forms, scripts and other embeds from it. Everything else on the page now stays exactly as it was, in page revisions too, and undoing a fix brings the page back unchanged.

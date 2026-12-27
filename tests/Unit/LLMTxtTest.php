@@ -168,6 +168,45 @@ final class LLMTxtTest extends TestCase {
 		$this->assertTrue( $this->shouldInclude( $post ) );
 	}
 
+	/**
+	 * Scripts without spaces between words: an article used to count as a handful
+	 * of words and was left out as a placeholder.
+	 *
+	 * @dataProvider unspaced_scripts
+	 */
+	public function test_keeps_articles_written_without_spaces( string $sentence ): void {
+		$this->mockIncludeEnv();
+		$article = $this->makePost( array( 'post_content' => '<p>' . str_repeat( $sentence, 20 ) . '</p>' ) );
+		$this->assertTrue( $this->shouldInclude( $article ) );
+	}
+
+	/** @return array<string,array{0:string}> */
+	public static function unspaced_scripts(): array {
+		return array(
+			'Japanese' => array( '当店では毎朝、新鮮な豆を焙煎しています。' ),
+			'Chinese'  => array( '我们每天早上烘焙新鲜的咖啡豆。' ),
+			'Thai'     => array( 'ร้านของเราคั่วเมล็ดกาแฟสดทุกเช้า' ),
+			'Lao'      => array( 'ຮ້ານຂອງພວກເຮົາຂົ້ວກາເຟສົດທຸກເຊົ້າ' ),
+			'Khmer'    => array( 'ហាងរបស់យើងលីងកាហ្វេស្រស់រៀងរាល់ព្រឹក' ),
+			'Burmese'  => array( 'ကျွန်ုပ်တို့ဆိုင်သည်မနက်တိုင်းကော်ဖီလှော်သည်' ),
+		);
+	}
+
+	/** @dataProvider unspaced_stubs */
+	public function test_excludes_placeholder_stub_written_without_spaces( string $text ): void {
+		$this->mockIncludeEnv();
+		$this->assertFalse( $this->shouldInclude( $this->makePost( array( 'post_content' => $text ) ) ) );
+	}
+
+	/** @return array<string,array{0:string}> */
+	public static function unspaced_stubs(): array {
+		return array(
+			'Japanese' => array( '現在準備中です。しばらくお待ちください。' ),
+			'Chinese'  => array( '页面正在建设中，敬请期待。' ),
+			'Thai'     => array( 'เร็วๆ นี้ โปรดติดตาม' ),
+		);
+	}
+
 	public function test_includes_normal_post(): void {
 		$this->mockIncludeEnv();
 		$this->assertTrue( $this->shouldInclude( $this->makePost() ) );
@@ -413,6 +452,31 @@ final class LLMTxtTest extends TestCase {
 
 		$this->assertLessThanOrEqual( 300, mb_strlen( $desc ) );
 		$this->assertMatchesRegularExpression( '/[.!?]$/u', $desc, 'description must end at a sentence boundary, not mid-word with …' );
+	}
+
+	/** @dataProvider unspaced_articles */
+	public function test_fallback_description_of_text_without_spaces_is_short( string $text, string $start, string $end ): void {
+		Functions\when( 'strip_shortcodes' )->alias( static fn ( $s ) => (string) $s );
+		// What core does on a site whose language is not one of these.
+		Functions\when( 'wp_trim_words' )->alias( static fn ( $s, $n ) => implode( ' ', array_slice( preg_split( '/\s+/', $s ), 0, $n ) ) );
+		$m = new \ReflectionMethod( \Seonix_LLMTxt::class, 'fallback_description' );
+		$m->setAccessible( true );
+
+		$desc = $m->invoke( new \Seonix_LLMTxt(), $this->makePost( array( 'post_content' => '<p>' . $text . '</p>' ) ) );
+
+		$this->assertLessThanOrEqual( 221, mb_strlen( $desc ) );
+		$this->assertGreaterThan( 100, mb_strlen( $desc ) );
+		$this->assertStringStartsWith( $start, $desc );
+		$this->assertStringEndsWith( $end, $desc );
+	}
+
+	/** @return array<string,array{0:string,1:string,2:string}> */
+	public static function unspaced_articles(): array {
+		$ja = '当店では毎朝、新鮮な豆を焙煎しています。';
+		return array(
+			'Japanese sentences'   => array( str_repeat( $ja, 60 ), $ja . $ja, '。' ),
+			'Thai, no punctuation' => array( str_repeat( 'ร้านของเราคั่วเมล็ดกาแฟสดทุกเช้า ', 60 ), 'ร้านของเรา', '…' ),
+		);
 	}
 
 	public function test_answer_tells_browsers_not_to_guess_the_type(): void {

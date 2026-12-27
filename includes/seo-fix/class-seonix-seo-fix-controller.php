@@ -356,9 +356,8 @@ class Seonix_SEO_Fix_Controller {
 	 * GET /seo-fix/attachment-by-url?url=<url>
 	 *
 	 * Resolves a public image URL (typically what the SEO scanner reports for
-	 * images_missing_alt) to the underlying attachment + parent page context.
-	 * Tries the URL as-given first, then re-tries with WP's "-WIDTHxHEIGHT"
-	 * size suffix stripped so we hit the original upload.
+	 * images_missing_alt) to the underlying attachment + parent page context,
+	 * the same way the image_alt fix does it later.
 	 */
 	public function handle_attachment_by_url( WP_REST_Request $request ) {
 		$url = (string) $request->get_param( 'url' );
@@ -366,13 +365,7 @@ class Seonix_SEO_Fix_Controller {
 			return new WP_Error( 'missing_url', 'url query param is required.', array( 'status' => 400 ) );
 		}
 
-		$id = function_exists( 'attachment_url_to_postid' ) ? (int) attachment_url_to_postid( $url ) : 0;
-		if ( 0 === $id ) {
-			$normalised = $this->strip_size_suffix( $url );
-			if ( $normalised !== $url ) {
-				$id = (int) attachment_url_to_postid( $normalised );
-			}
-		}
+		$id = Seonix_Attachment_Lookup::id_by_url( $url );
 		if ( 0 === $id ) {
 			return new WP_Error(
 				'attachment_not_found',
@@ -384,26 +377,6 @@ class Seonix_SEO_Fix_Controller {
 		// Reuse the id-keyed handler so the response shape stays identical.
 		$request->set_param( 'id', $id );
 		return $this->handle_attachment_snapshot( $request );
-	}
-
-	private function strip_size_suffix( string $url ): string {
-		$parts = wp_parse_url( $url );
-		if ( empty( $parts['path'] ) ) {
-			return $url;
-		}
-		$path = $parts['path'];
-		$base = basename( $path );
-		$ext  = '';
-		if ( false !== ( $dot = strrpos( $base, '.' ) ) ) {
-			$ext  = substr( $base, $dot );
-			$base = substr( $base, 0, $dot );
-		}
-		$cleaned = preg_replace( '/-\d+x\d+$/', '', $base );
-		if ( $cleaned === $base ) {
-			return $url;
-		}
-		return ( $parts['scheme'] ?? 'https' ) . '://' . ( $parts['host'] ?? '' )
-			. dirname( $path ) . '/' . $cleaned . $ext;
 	}
 
 	/**

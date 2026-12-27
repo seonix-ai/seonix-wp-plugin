@@ -21,6 +21,10 @@ if ( ! class_exists( 'WP_REST_Request' ) ) {
             return $this->params[ $key ] ?? null;
         }
 
+        public function set_param( string $key, $value ): void {
+            $this->params[ $key ] = $value;
+        }
+
         public function get_json_params(): array {
             return $this->params;
         }
